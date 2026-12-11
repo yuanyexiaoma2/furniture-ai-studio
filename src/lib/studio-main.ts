@@ -22,10 +22,13 @@ import {workerIsReady,getBoss} from "./generation-queue";
 import {runStudioRequest,studioRequestFingerprint} from "./studio-requests";
 export async function studioSnapshot(productId:string,userId:string){
  const [product,agent,pack,categories]=await Promise.all([db.product.findUniqueOrThrow({where:{id:productId},include:{assets:{where:{type:"photo",deletedAt:null},orderBy:{sortOrder:"asc"}}}}),agentSnapshot(productId,userId),packSnapshot(productId),db.studioLibraryEntry.findMany({where:{kind:"category"}})]);
- const session=await agentSession(productId,userId),settings=settingsOf(session.settings);
+ const session=await agentSession(productId,userId);
+ const {visualIdentityAnalysis,...settings}=settingsOf(session.settings) as StudioSnapshotSettings;
+ void visualIdentityAnalysis;
  return {product,agent,pack,settings,conversationAssets:await db.asset.findMany({where:{productId,type:{in:["style_ref","white_bg"]},deletedAt:null},orderBy:[{sortOrder:"asc"},{id:"asc"}]}),categories:categories.map(c=>c.data as unknown as Category),searches:await db.searchCall.findMany({where:{sessionId:session.id},orderBy:{createdAt:"asc"}})};
 }
 export type StudioSnapshot=Awaited<ReturnType<typeof studioSnapshot>>;
+type StudioSnapshotSettings=ReturnType<typeof settingsOf>&{visualIdentityAnalysis?:unknown};
 export const selectionSchema=z.object({agentId:z.string(),imageId:z.string(),imageIds:z.array(z.string()).min(1).max(5),auto:z.boolean(),qualities:z.record(z.string(),z.enum(["auto","standard","fine"])).optional(),webEnabled:z.boolean().optional(),resolution:z.enum(["auto","1K","2K","4K"]).optional()}).strict();
 export async function updateStudioSettings(productId:string,userId:string,input:unknown){
  const selection=selectionSchema.parse(input),selected={...selection,agentId:settingsOf(selection).agentId??selection.agentId},session=await agentSession(productId,userId);

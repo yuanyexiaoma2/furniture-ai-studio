@@ -10,6 +10,7 @@ import { StudioError } from "./studio-error";
 import { json } from "./agent-state";
 import { profileSchema, understanding,emptyProfile } from "./profile-rules";
 import {confirmVisualPlan,planToProposal} from "./visual-planning";
+import {visualIdentityInputs} from "./visual-identity";
 import {visualPlanSchema,patternSchema,composeIdentityLock,visualPlanDiff} from "./visual-plan-rules";
 import {writeProductReviewSafely} from "./visual-review";
 import { confirmProfile } from "./product-profile";
@@ -90,7 +91,7 @@ async function applyProposal(tx: Prisma.TransactionClient, productId: string, ra
   const old = await tx.imageSlot.findMany({ where: { packId: pack.id }, orderBy: { order: "asc" } }); let order = Math.max(0, ...old.map(s => s.order)) + 1;
   const seen = new Set<string>();
   for (const [index,slot] of proposal.slots.entries()) {
-    const match = slot.id ? old.find(s => s.id === slot.id && !s.deletedAt) : old.find(s => !s.deletedAt && s.name === slot.name && s.slotType === slot.slotType);
+    const match = slot.id ? old.find(s => s.id === slot.id && !s.deletedAt) : visualPlan?.scope==="single"?undefined:old.find(s => !s.deletedAt && s.name === slot.name && s.slotType === slot.slotType);
     if (slot.id && !match) throw new StudioError("方案图位不属于当前图包，请刷新方案", 409);
     const data = {...slotSchema.parse(slot),...(visualPlan?{visualPlan:json({plan:visualPlan,slot:visualPlan.slots[index],confirmationCardId:cardId})}:{})};
     if (match) { if (seen.has(match.id)) throw new StudioError("方案重复引用同一图位"); seen.add(match.id); await tx.imageSlot.update({ where: { id: match.id }, data }); }
@@ -131,7 +132,9 @@ export async function approveAgentCard(sessionId: string, cardId: string, change
         // 美工只能改画面选择，不能通过确认请求替换身份、来源或产品归属。
         const freshSession=await tx.agentSession.findUniqueOrThrow({where:{id:sessionId}});
         const pool=[...new Map([...(saved.conversationImages??[]),...conversationImages(freshSession.settings)].map(i=>[i.assetId,i])).values()];
-        const plan=await confirmVisualPlan(tx,session.productId,{
+        const evidence=saved.identityEvidenceKey?await visualIdentityInputs(tx,session.productId,freshSession.settings,freshSession.draftRevision):undefined;
+        if(evidence&&evidence.key!==saved.identityEvidenceKey)throw new StudioError("产品实拍或档案已更新，请重新规划后确认",409);
+        let plan=await confirmVisualPlan(tx,session.productId,{
           ...saved,...(pool.length||saved.conversationImages?{conversationImages:pool}:{}),
           slots:edited.slots.map(slot=>{
             const original=saved.slots.find(s=>s.key===slot.key)!;
@@ -140,15 +143,20 @@ export async function approveAgentCard(sessionId: string, cardId: string, change
               libraryAdaptations:selected.libraryAdaptations,referenceArrangement:selected.referenceArrangement,qualityChecks:selected.qualityChecks};
           }),
         });
-        const original=visualPlanSchema.parse(raw.originalVisualPlan??saved);
-        await tx.agentCard.update({where:{id:cardId},data:{data:json({...raw,originalVisualPlan:original,confirmedVisualPlan:plan,planDiff:visualPlanDiff(original,plan),confirmedAt:new Date().toISOString(),confirmedById:session.createdById})}});
-        proposal=planToProposal(plan);
-        if(!session.confirmedProfileId){
+        if(!freshSession.confirmedProfileId){
           const profile=emptyProfile(),identity=plan.identityLock;
           for(const [key,value] of Object.entries({structureAndParts:composeIdentityLock(identity),colorsAndTextures:identity.colors+"；"+identity.materials,sellingPoints:identity.sellingPoints.map(s=>s.name).join("；")}))profile[key as keyof typeof profile]={value,status:"confirmed",sources:[{kind:"image",id:identity.referenceAssetIds[0],quote:"美工在视觉方案卡确认本次分析"}],conflicts:[]};
           const confirmed=await confirmProfile(tx,session.productId,session.createdById,profile);
           await tx.agentSession.update({where:{id:sessionId},data:{profileDraft:profile,confirmedProfileId:confirmed.id}});
+          if(evidence){
+            const approved=await visualIdentityInputs(tx,session.productId,freshSession.settings,freshSession.draftRevision);
+            if(approved.sourcesKey!==evidence.sourcesKey)throw new StudioError("产品实拍或档案已更新，请重新规划后确认",409);
+            plan={...plan,identityEvidenceKey:approved.key,identityLock:{...identity,identityVersionId:confirmed.identityVersionId}};
+          }
         }
+        const original=visualPlanSchema.parse(raw.originalVisualPlan??saved);
+        await tx.agentCard.update({where:{id:cardId},data:{data:json({...raw,originalVisualPlan:original,confirmedVisualPlan:plan,planDiff:visualPlanDiff(original,plan),confirmedAt:new Date().toISOString(),confirmedById:session.createdById})}});
+        proposal=planToProposal(plan);
       }
       result = await applyProposal(tx, session.productId,proposal,card.id); await tx.agentSession.update({ where: { id: sessionId }, data: { confirmedPack: true } });
     }

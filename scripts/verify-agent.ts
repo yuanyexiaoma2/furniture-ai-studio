@@ -22,6 +22,8 @@ let refreshHeartbeat: (() => Promise<unknown>) | undefined;
 let completeBrowser: ((productId: string) => Promise<void>) | undefined;
 let steps: Step[] = [], calls = 0, submitted = 0, visualRevision=0, latestMaterials: Materials;
 let inspirationAssetId="", inspirationImageUrl="", libraryImageSeen=false, reviewContextSeen=false;
+let productAnalyses=0;
+const singleSceneBudgets:number[]=[];
 const cabinetPlacement="柜面右端并排放一只藤篮和一个浅托盘，托盘贴近墙面。";
 const floorPlacement="窄地垫退到柜门开启范围之外，靠左侧墙脚铺放。";
 const observedStorage="旧凳侧面布兜里放了一个矮篮。";
@@ -72,7 +74,10 @@ const mock = createServer(async (request, response) => {
   const step = Array.isArray(body.tools) && body.tools.length ? steps.shift() : undefined, tool = typeof step === "function" ? step(latestMaterials) : step;
   const inputText=JSON.stringify(body.messages??body.input??[]);
   let structured:unknown;
-  if(inputText.includes("分析本产品实拍和参数"))structured={traits:"双门四脚木纹边柜，两个黑色把手",structure:"两扇门、四条腿、两个竖直把手",materials:"木质",colors:"橡木色和黑色五金",functions:["封闭储物"],sellingPoints:[{name:"封闭储物",evidence:"实拍和已确认档案",priority:1}],referenceTopics:["正面操作空间","开门侧留空"],usageDesign:[{status:"supported",use:"在正面操作空间开门取物",evidence:"双门和把手位于正面"}]};
+  if(inputText.includes("分析本产品实拍和参数")){
+   productAnalyses++;
+   structured={traits:"双门四脚木纹边柜，两个黑色把手",structure:"两扇门、四条腿、两个竖直把手",materials:"木质",colors:"橡木色和黑色五金",functions:["封闭储物"],sellingPoints:[{name:"封闭储物",evidence:"实拍和已确认档案",priority:1}],referenceTopics:["正面操作空间","开门侧留空"],usageDesign:[{status:"supported",use:"在正面操作空间开门取物",evidence:"双门和把手位于正面"}]};
+  }
   if(inputText.includes("为本次新产品制定视觉方案")){visualRevision++;structured={propPool:["模拟环境配饰1","模拟环境配饰2","模拟环境配饰3"],reason:"按本产品检索并规划的模拟视觉方案",slots:["主图","客厅场景","卧室场景","其他空间场景","卖点图","细节图","安装示意图"].map((name,i)=>({key:"mock-"+i,name,slotType:i===0?"main":i<4?"scene":i===4?"selling_point":i===5?"detail":"installation",method:i<4?"ai_scene":"manual_upload",sellingPoint:"封闭储物",scene:i===0?"纯白背景":name,props:i<4&&i>0?["模拟环境配饰"+i]:[],display:"保持完整产品真实比例",camera:"模拟取景版本"+visualRevision,light:"柔和自然光",palette:"中性环境",composition:"完整产品入画",needs_post:i>=4,postNotes:i>=4?"后期人工排版":"",evidence:["identityLock"],notes:"",combinationKey:""})).map((slot,i)=>i>=3?{...slot,directions:[{...slot,id:"a",label:"方向A",reason:"侧重真实用途"},{...slot,id:"b",label:"方向B",reason:"更突出空间比例",camera:slot.camera+"另一侧"}],selectedDirectionId:null}:slot)};}
   const last=(body.messages as {role:string;content?:{text?:string;image_url?:{url:string}}[]}[]|undefined)?.findLast(message=>message.role==="user")?.content;
   if(inputText.includes("为本次新产品制定视觉方案")&&Array.isArray(last)){
@@ -89,6 +94,11 @@ const mock = createServer(async (request, response) => {
      ],
      qualityChecks:["门前留空，双门把手清楚"]});
    }
+  }
+  if(structured&&inputText.includes("只输出一个图位，遵循 singleIntent")){
+   singleSceneBudgets.push(Number(body.max_completion_tokens));
+   const plan=structured as {slots:unknown[]};
+   plan.slots=plan.slots.slice(1,2);
   }
   if(inputText.includes("出图时冻结的方案及成图尺寸")&&inputText.includes("允许相近作用的替换")&&inputText.includes(cabinetSceneMarker)&&inputText.includes(cabinetExposure)&&inputText.includes("门前留空，双门把手清楚")&&inputText.includes(floorPlacement)&&Array.isArray(last)){
    reviewContextSeen=last.filter(part=>part.image_url).length===2;
@@ -210,6 +220,25 @@ try {
    assert.equal(planningQueries.length,1);
    assert.equal(cached.plan.research.supplement?.status,"success");
   } finally {process.env.GOOGLE_SEARCH_ENABLED="false";}
+  const analysesBeforeAppend=productAnalyses;
+  const oldSlotCount=await db.imageSlot.count({where:{packId:slot.packId}});
+  const oldJobCount=await db.generationJob.count({where:{productId:product.id}});
+  const extra=await executeAgentTool(session.id,"propose_image_pack",{reason:"补客厅沙发场景",scope:"single"}) as Awaited<ReturnType<typeof proposeVisualPlan>>;
+  assert.equal(extra.plan.scope,"single");assert.equal(extra.plan.slots.length,1);
+  assert.equal(productAnalyses,analysesBeforeAppend);
+  const revised=await proposeVisualPlan(product.id,user.id,{previousPlan:extra.plan,feedback:"换为暖色侧光"});
+  assert.equal(revised.plan.slots.length,1);assert.deepEqual(singleSceneBudgets.slice(-2),[4200,4200]);
+  assert.equal(productAnalyses,analysesBeforeAppend);
+  await approveAgentCard(session.id,revised.cardId,{});
+  assert.equal(await db.imageSlot.count({where:{packId:slot.packId}}),oldSlotCount+1);
+  assert.equal((await db.imageSlot.findUniqueOrThrow({where:{id:slot.id}})).finalAssetId,oldFinal);
+  assert.equal(await db.generationJob.count({where:{productId:product.id}}),oldJobCount);
+  const beforeChange=await proposeVisualPlan(product.id,user.id,{singleIntent:"核对旧方案是否该重做"});
+  await db.product.update({where:{id:product.id},data:{dimensions:"新规格 81 × 42 × 91 cm"}});
+  await assert.rejects(approveAgentCard(session.id,beforeChange.cardId,{}),/档案已更新/);
+  await proposeVisualPlan(product.id,user.id,{singleIntent:"继续按新规格补图"});
+  assert.equal(productAnalyses,analysesBeforeAppend+1);
+  console.log("通过：单场景与重写复用商品分析、限制单图预算、同名场景按新增处理、保留历史成图、商品规格变化时重算，未提交新生图。");
   state=await agentSnapshot(product.id,user.id); assert.ok(state.costs.llmUsd>0&&state.costs.imagesUsd>0); assert.equal(await db.llmCall.count({where:{productId:product.id,sessionId:null}}),0);
   console.log(`通过：上传/解析失败隔离 → 3问题与尺寸冲突 → 回答 → 修改并确认身份版本 → 7图位方案 → 首批直接提交幂等 → 4张mock生成 → 原图+3实拍调整 → 终稿 → 方案保留 → 手动图位限制 → 停止提问 → 超$1直接提交 → 额度不足不入队。mock费用 LLM $${state.costs.llmUsd.toFixed(6)}，生图 $${state.costs.imagesUsd.toFixed(6)}；未调用付费外网。`);
   if(process.argv.includes("--browser")) {

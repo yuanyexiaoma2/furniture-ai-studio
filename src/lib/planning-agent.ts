@@ -21,6 +21,21 @@ import {identityLockSchema,visualSlotSchema,composeVisualSlot} from "./visual-pl
 export type AgentEvent = { type: "delta" | "tool" | "done" | "error"; text?: string; name?: string; snapshot?: unknown; callId?:string; status?:"running"|"success"|"failed"; summary?:string };
 export type AgentChat = (input: LLMInput, context: { userId: string; productId: string; sessionId: string }) => ReturnType<typeof chatWithGateway>;
 const liveChat: AgentChat = async (input, context) => {const s=await db.agentSession.findUniqueOrThrow({where:{id:context.sessionId}});const settings=settingsOf(s.settings);return chatWithGateway("llm-agent",input,{...context,...(settings.agentId?{candidate:await selectedCandidate("agent",settings)}:{})});};
+
+function historicalToolResult(name:unknown,value:unknown){
+ if(!value||typeof value!=="object")return value;
+ const result=value as Record<string,unknown>;
+ if(name==="read_product_materials"&&Array.isArray(result.documents)){
+  const documents=(result.documents as {id:string;filename:string;imageType?:string;parseStatus?:string}[]).filter(Boolean).map(({id,filename,imageType,parseStatus})=>({id,filename,imageType,parseStatus}));
+  return {documents,instruction:"资料原文已保存。当前商品档案、图位和候选以本轮状态为准；有新资料或需要核实商品事实时再读原文。"};
+ }
+ if(name==="propose_image_pack"&&result.plan){
+  const plan=result.plan as {reason?:string;slots?:{name:string}[]};
+  const slotNames=Array.isArray(plan.slots)?plan.slots.flatMap(slot=>typeof slot?.name==="string"?[slot.name]:[]):[];
+  return {cardId:result.cardId,reason:plan.reason,slotNames,instruction:"原方案已保存。现有图位和候选以本轮状态为准。"};
+ }
+ return value;
+}
 export async function runAgentTurn(productId: string, userId: string, text: string, requestKey: string, emit: (event: AgentEvent) => void = () => {}, referenceAssetId?: string, chat: AgentChat = liveChat, canvasSelection:Partial<CanvasSelection>={}) {
   const session = await agentSession(productId, userId);
   const existing = await db.chatMessage.findUnique({ where: { requestKey } });
@@ -33,18 +48,18 @@ export async function runAgentTurn(productId: string, userId: string, text: stri
   try {
     if (stopsQuestions(text)) { await db.agentSession.update({ where: { id: session.id }, data: { stopQuestions: true } }); await db.agentCard.updateMany({ where: { sessionId: session.id, kind: "questions", status: "pending" }, data: { status: "cancelled" } }); }
     await db.chatMessage.create({ data: { productId, sessionId: session.id, role: "user", requestKey, content: json({ text, ...(referenceAssetId ? { referenceAssetId } : {}),referenceAssetIds:canvas.referenceAssetIds,canvasSelection:canvas.selection }) } });
-    const saved = await db.chatMessage.findMany({ where: { sessionId: session.id }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
-    const prior = saved.map(m => {
+    const saved = (await db.chatMessage.findMany({ where: { sessionId: session.id }, orderBy: [{ createdAt: "desc" }, { id: "desc" }],take:30 })).reverse();
+    const start=Math.max(0,saved.findIndex(message=>message.role==="user"));
+    const prior = saved.slice(start).map(m => {
       const c = m.content as Record<string, unknown>;
-      if (m.role === "tool") return { role: "tool" as const, content: JSON.stringify(c.name === "read_product_materials" && c.result && typeof c.result === "object" ? { ...(c.result as Record<string,unknown>), documents: ((c.result as { documents?: { text?: string }[] }).documents ?? []).map(d => ({ ...d, text: "历史全文已保存；产品理解或新资料阶段按需重新读取，已确认的生成阶段遵循当前档案" })) } : c.result), tool_call_id: String(c.callId) };
+      if (m.role === "tool") return { role: "tool" as const, content: JSON.stringify(historicalToolResult(c.name,c.result)), tool_call_id: String(c.callId) };
       return { role: m.role, content: String(c.text ?? "") + (c.referenceAssetId ? `\n美工引用候选图ID：${c.referenceAssetId}` : ""), ...(c.toolCalls ? { tool_calls: c.toolCalls } : {}), ...(Array.isArray(c.googleParts) ? { googleParts: c.googleParts, googleModel: c.googleModel } : {}) } as LLMMessage;
     });
-    let start = Math.max(0, prior.length - 30); while (start > 0 && prior[start]?.role !== "user") start--;
     const state = await db.agentSession.findUniqueOrThrow({ where: { id: session.id } });
     const conversationImageUses=await conversationImageState(session.id);
     const currentSlots = await db.imageSlot.findMany({ where: { deletedAt: null, pack: { productId, isCurrent: true } }, orderBy: { order: "asc" }, select: { id: true, name: true, method: true, goal: true, candidateCount: true, finalAssetId: true } });
     const recentJobs = await db.generationJob.findMany({ where: { productId, sessionId: session.id }, orderBy: { createdAt: "desc" }, take: 10, select: { id: true, status: true, logicalModel: true, slotId: true, resultAssetIds: true } });
-    const messages: LLMMessage[] = [{ role: "system", content: AGENT_SYSTEM_PROMPT + `\n当前状态：${JSON.stringify({ mode: state.mode, autoConfirm: state.autoConfirm, stopQuestions: state.stopQuestions, confirmedProfileId: state.confirmedProfileId, confirmedPack: state.confirmedPack, currentSlots, recentJobs,canvas:canvas.summary,referenceAssetIds:canvas.referenceAssetIds,conversationImageUses })}` }, ...prior.slice(start)];
+    const messages: LLMMessage[] = [{ role: "system", content: AGENT_SYSTEM_PROMPT + `\n当前状态：${JSON.stringify({ mode: state.mode, autoConfirm: state.autoConfirm, stopQuestions: state.stopQuestions, confirmedProfileId: state.confirmedProfileId, confirmedPack: state.confirmedPack, currentSlots, recentJobs,canvas:canvas.summary,referenceAssetIds:canvas.referenceAssetIds,conversationImageUses })}` }, ...prior];
     let materialsRead = false, materialImages: string[] = [];
     const viewed = new Set<string>();
     const previousViews = await db.agentToolCall.findMany({ where: { sessionId: session.id, name: "view_images", status: "success" } });
@@ -195,7 +210,8 @@ export async function executeAgentTool(sessionId: string, name: AgentToolName, r
   if(name==="propose_image_pack"){
     const proposal=agentToolSchemas.propose_image_pack.parse(args);
     for(const slot of proposal.slots??[])if(slot.id&&!await db.imageSlot.findFirst({where:{id:slot.id,deletedAt:null,pack:{productId,isCurrent:true}}}))throw new StudioError("新增图位请省略id，不能使用编造的图位",409);
-    return proposeVisualPlan(productId,session.createdById,{feedback:JSON.stringify(proposal),...(/单[张图]|一张|一个图位/.test(proposal.reason)?{singleIntent:proposal.reason}:{})});
+    const single=proposal.scope?proposal.scope==="single":/单[张图]|一张|一个图位|一幅|一个场景/.test(proposal.reason);
+    return proposeVisualPlan(productId,session.createdById,{feedback:proposal.reason,singleIntent:single?proposal.reason:undefined,refreshIdentity:proposal.refreshIdentity});
   }
   const kind = name === "ask_user" ? "questions" : name === "request_profile_confirmation" ? "profile" : "final";
   const data = kind === "profile" ? { profile: session.profileDraft, revision: session.draftRevision, understanding: understanding(profileSchema.parse(session.profileDraft)) } : args;
