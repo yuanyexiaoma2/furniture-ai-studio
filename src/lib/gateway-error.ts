@@ -1,7 +1,15 @@
-export type GatewayName = "kie" | "zenmux";
+export type GatewayName = "kie" | "zenmux" | "google";
+export const gatewayLabels: Record<GatewayName, string> = { kie: "KIE", zenmux: "ZenMux", google: "Google" };
+const credentialVariables: Record<GatewayName, string> = { kie: "KIE_API_KEY", zenmux: "ZENMUX_API_KEY", google: "GEMINI_API_KEY" };
+export function gatewayKey(provider: GatewayName) {
+  return process.env[credentialVariables[provider]]?.trim();
+}
 export function safeGatewayMessage(value: unknown) {
   let text = typeof value === "string" ? value : "未知错误";
-  for (const key of [process.env.KIE_API_KEY, process.env.ZENMUX_API_KEY]) if (key?.trim()) text = text.split(key.trim()).join("[密钥已隐藏]");
+  for (const provider of Object.keys(credentialVariables) as GatewayName[]) {
+    const key = gatewayKey(provider);
+    if (key) text = text.split(key).join("[密钥已隐藏]");
+  }
   return text.replace(/Bearer\s+\S+/gi, "Bearer [已隐藏]").replace(/([?&](?:key|api_key|token)=)[^&\s]+/gi, "$1[已隐藏]").slice(0, 400);
 }
 export class GatewayError extends Error {
@@ -9,7 +17,7 @@ export class GatewayError extends Error {
   usage?: import("./image-provider").TokenUsage;
   externalGenerationId?: string;
   constructor(public provider: GatewayName, message: string, public status = 500, public retryable = status === 429 || status >= 500, public uncertain = false) {
-    const label = provider === "kie" ? "KIE" : "ZenMux";
+    const label = gatewayLabels[provider];
     const clean = safeGatewayMessage(message).replace(new RegExp(`^(?:${label}：)+`), "");
     super(`${label}：${clean}`);
   }

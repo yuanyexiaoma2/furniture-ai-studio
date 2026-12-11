@@ -19,6 +19,7 @@ export function buildKieImageInput(model:string,input:ImageRequest,urls:string[]
  const spec=kieImageSpec(model);
  validateImageSelection({provider:"kie",model,supportsTools:false,pricing:{currency:"credits"}},input.resolution,input.aspectRatio,input.prompt,urls.length);
  if(spec?.format==="gpt25")return {prompt:input.prompt,input_urls:urls,aspect_ratio:input.aspectRatio,resolution:input.resolution,background:"opaque"};
+ if(spec?.format==="gpt26")return {prompt:input.prompt,...(urls.length?{input_urls:urls}:{}),aspect_ratio:input.aspectRatio,resolution:input.resolution,quality:"medium",output_format:input.outputFormat==="jpg"?"jpeg":"png"};
  if(spec?.format==="qwen3")return {prompt:input.prompt,image_urls:urls,image_size:input.aspectRatio,resolution:input.resolution,output_format:input.outputFormat==="jpg"?"jpeg":"png",prompt_extend:false};
  return {prompt:input.prompt,image_input:urls,aspect_ratio:input.aspectRatio,resolution:input.resolution,output_format:input.outputFormat};
 }

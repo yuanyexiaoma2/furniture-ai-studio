@@ -1,11 +1,16 @@
 import { GatewayError, type GatewayName } from "@/lib/gateway-error";
 import type { LLMInput, LLMMessage, LLMResult, ToolCall } from "@/lib/llm-provider";
 
-export function withImages(input: LLMInput, urls: string[]): LLMMessage[] {
-  const messages = input.messages.map((message) => ({ ...message }));
+export function withImages(input: LLMInput, urls: string[], provider: GatewayName = "kie"): LLMMessage[] {
+  const messages = input.messages.map((message) => {
+    if (provider === "google" || !("googleParts" in message)) return { ...message };
+    const { googleParts, ...ordinary } = message;
+    void googleParts;
+    return ordinary;
+  });
   if (!urls.length) return messages;
   const last = messages.findLastIndex((message) => message.role === "user");
-  if (last < 0) throw new GatewayError("kie", "图片输入需要一条用户消息", 400, false);
+  if (last < 0) throw new GatewayError(provider, "图片输入需要一条用户消息", 400, false);
   const message = messages[last];
   const content = typeof message.content === "string" ? [{ type: "text" as const, text: message.content }] : [...message.content];
   messages[last] = { ...message, content: [...content, ...urls.map((url) => ({ type: "image_url" as const, image_url: { url } }))] } as LLMMessage;

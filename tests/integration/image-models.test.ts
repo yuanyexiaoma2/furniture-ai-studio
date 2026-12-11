@@ -7,13 +7,15 @@ import {studioCatalog,selectedCandidate} from "../../src/lib/studio-models";
 import {kieImageModels} from "../../src/lib/image-models";
 import {fixture} from "../fixtures/visual-plan";
 import {prepareSceneInput,prepareEditInput} from "../../src/lib/scene-generation";
+import {usesGoogleAgent} from "../../src/lib/google-agent-config";
 
-test("真实模型目录及场景/修图报价：ZenMux智能体、五个KIE模型和Qwen蒙版（不提交任务）",async()=>{
+test("真实模型目录和所有 KIE 模型的场景与修图报价（不提交任务）",async()=>{
  if(!process.env.DATABASE_URL||!["localhost","127.0.0.1"].includes(new URL(process.env.DATABASE_URL).hostname))throw Error("仅本地验证");
  const run=randomUUID();let userId="",productId="";
  try{
   const catalog=await studioCatalog();for(const spec of kieImageModels)assert(catalog.some(m=>m.id===spec.id&&m.provider==="kie"));
-  assert.equal((await selectedCandidate("agent",{})).provider,"zenmux");assert.equal((await selectedCandidate("image",{})).provider,"kie");
+  assert.equal((await selectedCandidate("agent",{})).provider,usesGoogleAgent()?"google":"zenmux");
+  assert.equal((await selectedCandidate("image",{})).model,"nano-banana-2-1");
   userId=(await db.user.create({data:{name:"模型适配验证",email:`image-model-${run}@example.invalid`,passwordHash:"not-a-login",monthlyQuota:0}})).id;
   productId=(await db.product.create({data:{sku:"E2E-IMAGES-"+run,name:"本地验证柜",category:"柜",dimensions:"未知",materials:"木",colors:"木色",sellingPoints:[],identityTraits:"木色柜体，两扇柜门，保留黑色五金",createdById:userId}})).id;
   const photos=[];for(let i=0;i<3;i++)photos.push(await db.asset.create({data:{productId,createdById:userId,type:"photo",storageKey:`verification/image-models/${run}/${i}`,width:2000,height:2000,sortOrder:i}}));

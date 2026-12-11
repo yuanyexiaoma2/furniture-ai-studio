@@ -5,6 +5,7 @@ import {json} from "./agent-state";
 import {directImageSchema,directReferencePrompt,directReferenceSnapshot,type DirectImageSelection} from "./direct-image-rules";
 import {selectedCandidate} from "./studio-models";
 import {validateImageSelection} from "./image-model-input";
+import {kieModelForReferences} from "./image-models";
 import {estimateImageUsd} from "./gateway-cost";
 import {assertUsdQuota} from "./quota";
 import {workerIsReady,getBoss} from "./generation-queue";
@@ -61,10 +62,11 @@ export async function prepareDirectImage(tx:Prisma.TransactionClient,raw:DirectI
  const references=directReferenceSnapshot(candidate,ordered.map(a=>({assetId:a.id,role:productIds.includes(a.id)?"product":"reference",purpose:productIds.includes(a.id)?"当前产品实拍，严格保持其结构、比例、颜色和材质；模板图片或旧提示词中的其他产品不得替换它":selection.referencePurpose?"仅借鉴"+selection.referencePurpose+"；不复制模板中的产品身份":"生成参考图，具体借鉴内容以本次提示词为准"})));
  const prompt=selection.prompt+directReferencePrompt(references.referenceUsage);
  validateImageSelection(candidate,selection.resolution,selection.aspectRatio,prompt,ordered.length);
- const input={generationMode:"direct",prompt,basePrompt:selection.prompt,sceneIntent:selection.prompt,identityTraits:"保持待修改原图的主体形态和未要求修改的画面内容；只执行本次明确的修改要求。",...references,resolution:selection.resolution,aspect_ratio:selection.aspectRatio,output_format:"png",image_input:[],submissionAttempted:false,selectedCandidate:candidate};
+ const actualCandidate=candidate.provider==="kie"?{...candidate,model:kieModelForReferences(candidate.model,references.referenceAssetIds.length)}:candidate;
+ const input={generationMode:"direct",prompt,basePrompt:selection.prompt,sceneIntent:selection.prompt,identityTraits:"保持待修改原图的主体形态和未要求修改的画面内容；只执行本次明确的修改要求。",...references,resolution:selection.resolution,aspect_ratio:selection.aspectRatio,output_format:"png",image_input:[],submissionAttempted:false,selectedCandidate:actualCandidate};
  const estimate=estimateImageUsd(candidate,selection.resolution,prompt,ordered);
  const fingerprint=createHash("sha256").update(JSON.stringify({selection,input,estimate,assets:ordered.map(a=>[a.id,a.storageKey,a.width,a.height])})).digest("hex");
- return {input,candidate,estimate,fingerprint};
+ return {input,candidate:actualCandidate,estimate,fingerprint};
 }
 export async function quoteDirectImage(selection:DirectImageSelection){
  const prepared=await db.$transaction(tx=>prepareDirectImage(tx,selection));

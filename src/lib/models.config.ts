@@ -17,13 +17,13 @@ export const KIE_IMAGE_MODEL = {
 } as const;
 
 export type ModelCandidate = {
-  provider: "zenmux" | "kie";
+  provider: "zenmux" | "kie" | "google";
   model: string;
   endpoint?: string;
   protocol?: "chat" | "responses";
   imageProtocol?: "gemini" | "vertex-edit";
   supportsTools: boolean;
-  pricing: { currency: "credits" | "USD"; images?: Partial<Record<"1K" | "2K" | "4K", number>>; inputImage?: number; inputPerMillion?: number; outputPerMillion?: number; imageTokens?: Partial<Record<"1K" | "2K" | "4K", number>>; imageOutputPerMillion?: number; longContextInputPerMillion?: number; longContextOutputPerMillion?: number; estimateSource?: string };
+  pricing: { currency: "credits" | "USD"; images?: Partial<Record<"1K" | "2K" | "4K", number>>; inputImage?: number; inputPerMillion?: number; imageInputPerMillion?: number; outputPerMillion?: number; imageTokens?: Partial<Record<"1K" | "2K" | "4K", number>>; imageOutputPerMillion?: number; longContextInputPerMillion?: number; longContextOutputPerMillion?: number; estimateSource?: string };
 };
 const imageCandidates: readonly ModelCandidate[] = [
   imageCandidate(kieImageModels[0]),
@@ -35,7 +35,7 @@ export const models = {
   "llm-vision": [
     DEFAULT_AGENT.candidate,
   ],
-  // 所有智能体调用只走ZenMux，不跨供应商回退。
+  // 保留原模型目录供历史记录和显式运维探测使用。
   "llm-agent": [
     DEFAULT_AGENT.candidate,
   ],

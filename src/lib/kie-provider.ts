@@ -7,7 +7,7 @@ import { models } from "./models.config";
 import { kieCreditCost } from "./gateway-cost";
 import type { ImageInput, ImageProvider, ImageResult, ImageRequest, ImageGeneration } from "@/lib/image-provider";
 import {buildKieImageInput,validateImageSelection} from "./image-model-input";
-import {kieImageSpec} from "./image-models";
+import {kieImageSpec,kieModelForReferences} from "./image-models";
 import { ImageTaskFailure,ImageResultTransferFailure } from "@/lib/gateway-error";
 import { downloadResultImage } from "@/lib/remote-image";
 import { expansionGuide } from "./expanded-edit";
@@ -21,7 +21,7 @@ export class KieProvider implements ImageProvider {
     const urls: string[] = [];
     for (const asset of input.referenceImages) urls.push(await this.uploadFile(asset.id, input.forceReferenceUpload,kieImageSpec(this.model)?.maxReferenceBytes,asset.expansion));
     const requestInput=buildKieImageInput(this.model,input,urls);
-    const taskId = await this.submit(this.model, requestInput);
+    const taskId = await this.submit(kieModelForReferences(this.model, urls.length), requestInput);
     return { kind: "pending", taskId, requestInput };
   }
   async poll(taskId: string): Promise<ImageGeneration> {

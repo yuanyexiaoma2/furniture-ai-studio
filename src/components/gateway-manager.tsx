@@ -4,29 +4,29 @@ import {RefreshCw,Radio,LoaderCircle} from "@/components/icons/concept-icons";
 import { Button } from "@/components/ui/button";
 import {gatewayTestEstimate} from "@/lib/gateway-test-rules";
 import type { GatewayStatus } from "@/lib/gateway-status";
-type Provider = "kie" | "zenmux";
+import { gatewayLabels, type GatewayName } from "@/lib/gateway-error";
 export function GatewayManager({ initial }: { initial: GatewayStatus }) {
   const [data, setData] = useState(initial), [pending, setPending] = useState("");
   const submitting=useRef(false);
   const [notice, setNotice] = useState(""), [error, setError] = useState("");
   async function refresh() { const reply = await fetch("/api/admin/gateways", { cache: "no-store" }); const result = await reply.json(); if (!reply.ok) throw new Error(result.error); setData(result); }
   useEffect(() => { const timer = setInterval(() => void refresh().catch(() => {}), 5000); return () => clearInterval(timer); }, []);
-  async function test(input:{provider:Provider;kind:"llm"|"image"}) {
+  async function test(input:{provider:GatewayName;kind:"llm"|"image"}) {
     if(submitting.current)return;submitting.current=true;setPending(`${input.provider}:${input.kind}`); setNotice(""); setError("");
-    try { const reply = await fetch("/api/admin/gateways/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) }); const result = await reply.json(); if (!reply.ok) throw new Error(result.error); setNotice(`${(result.provider??(input.kind==="llm"?"zenmux":input.provider)) === "kie" ? "KIE" : "ZenMux"}：${result.message}${result.jobId ? ` 任务 ${result.jobId}` : ''}`); await refresh(); }
+    try { const reply = await fetch("/api/admin/gateways/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) }); const result = await reply.json(); if (!reply.ok) throw new Error(result.error); const provider=(result.provider??input.provider) as GatewayName;setNotice(`${gatewayLabels[provider]}：${result.message}${result.jobId ? ` 任务 ${result.jobId}` : ''}`); await refresh(); }
     catch (e) { setError(e instanceof Error ? e.message : "测试失败，请检查网络"); }
     finally { submitting.current=false;setPending(""); }
   }
   return <>
     <div className="page-intro"><div><p className="eyebrow">AI 服务管理</p><h1>网关状态<span className="title-dot">.</span></h1><p className="intro-copy">查看近 24 小时调用表现与费用，验证备用线路是否可用。</p></div><Button variant="outline" onClick={() => void refresh().catch(() => setError("状态更新失败，请稍后重试"))}><RefreshCw size="sm" />刷新状态</Button></div>
     <div className="gateway-grid">{data.gateways.map(gateway => <section className="workspace-panel gateway-card" key={gateway.provider}>
-      <div className="panel-heading"><h2><Radio size="sm" />{gateway.provider === "kie" ? "KIE" : "ZenMux"}</h2><span className={`gateway-badge ${gateway.configured && !gateway.open ? 'healthy' : ''}`}>{!gateway.configured ? "未配置" : gateway.open ? "已熔断" : "正常"}</span></div>
-      <p className="field-hint">{gateway.provider === "kie" ? "原始积分换算为美元 · 异步生图" : "美元计费 · 同步生图"} · {gateway.configured ? "已配置密钥" : "填写服务端密钥并重启后启用"}</p>
-      {gateway.open && <p className="history-warning">暂停至 {new Date(gateway.openUntil!).toLocaleTimeString("zh-CN")}，期间自动使用下一候选线路。</p>}
+      <div className="panel-heading"><h2><Radio size="sm" />{gatewayLabels[gateway.provider]}</h2><span className={`gateway-badge ${gateway.configured && !gateway.open ? 'healthy' : ''}`}>{!gateway.configured ? "未配置" : gateway.open ? "已熔断" : "正常"}</span></div>
+      <p className="field-hint">{gateway.provider === "google" ? "Google 直连 · 智能体" : gateway.provider === "kie" ? "原始积分换算为美元 · 异步生图" : "美元计费 · 同步生图"} · {gateway.configured ? "已配置密钥" : "填写服务端密钥并重启后启用"}</p>
+      {gateway.open && <p className="history-warning">暂停至 {new Date(gateway.openUntil!).toLocaleTimeString("zh-CN")}。</p>}
       <div className="gateway-stats"><div><strong>{gateway.calls}</strong><span>近 24 小时调用</span></div><div><strong>{gateway.successRate === null ? '—' : `${gateway.successRate}%`}</strong><span>已结束调用成功率</span></div><div><strong>{gateway.averageMs === null ? '—' : `${(gateway.averageMs / 1000).toFixed(1)} s`}</strong><span>平均耗时</span></div></div>
       <div className="gateway-cost"><span>费用合计（美元）</span><strong>{gateway.totals.USD ? `$${gateway.totals.USD.amount.toFixed(6)}` : "—"}</strong><small>实际 ${(gateway.totals.USD ? gateway.totals.USD.amount - gateway.totals.USD.estimated : 0).toFixed(6)} · 预估 ${(gateway.totals.USD?.estimated ?? 0).toFixed(6)} · 原始 KIE 积分 {gateway.rawCredits}</small><small>生图 {gateway.imageCalls} 次 · LLM {gateway.llmCalls} 次 · 进行中 {gateway.active} 次 · 待账单回填 {gateway.pendingBills} 次 · 保留预估 {gateway.unresolvedBills} 次</small></div>
       {gateway.lastError && <p className="job-error">最近失败：{gateway.lastError}</p>}
-      <div className="gateway-actions">{(["llm", "image"] as const).map(kind => <Fragment key={kind}><Button variant="outline" disabled={!gateway.configured || Boolean(pending)} onClick={() => void test({ provider: gateway.provider, kind })}>{pending === `${gateway.provider}:${kind}` && <LoaderCircle className="animate-spin" size="sm" />}{kind === "llm" ? "连通性测试 · LLM（ZenMux）" : "连通性测试 · 1K 生图"}</Button><small className="field-hint">预估约 ${(gatewayTestEstimate(gateway.provider,kind)??0).toFixed(4)}</small></Fragment>)}</div>
+      <div className="gateway-actions">{(["llm", "image"] as const).filter(kind=>gateway.provider!=="google"||kind==="llm").map(kind => <Fragment key={kind}><Button variant="outline" disabled={!gateway.configured || Boolean(pending)} onClick={() => void test({ provider: gateway.provider, kind })}>{pending === `${gateway.provider}:${kind}` && <LoaderCircle className="animate-spin" size="sm" />}{kind === "llm" ? `连通性测试 · LLM（${gateway.provider==="google"?"Google":"ZenMux"}）` : "连通性测试 · 1K 生图"}</Button><small className="field-hint">预估约 ${(gatewayTestEstimate(gateway.provider,kind)??0).toFixed(4)}</small></Fragment>)}</div>
     </section>)}</div>
     <p className={error ? "form-notice error-notice" : "form-notice"} role={error ? "alert" : "status"}>{error || notice}</p>
     <section className="workspace-panel gateway-routes"><div className="panel-heading"><h2>逻辑模型路由</h2><span className="gateway-badge">GATEWAY_PREFERENCE = {data.preference}</span></div><p className="field-hint">按顺序选择，自动跳过未配置网关；实际失败或熔断后改用的线路标记“备用线路”。配置只读，修改环境变量后重启服务。</p>

@@ -1,4 +1,5 @@
-import { GatewayError, gatewayException, switchableGatewayFailure, type GatewayName } from "./gateway-error";
+import { GatewayError, gatewayException, gatewayKey, gatewayLabels, switchableGatewayFailure, type GatewayName } from "./gateway-error";
+import { googleAgentCandidate, usesGoogleAgent } from "./google-agent-config";
 import {imageRouteCandidates} from "./image-models";
 import { models, type LogicalModel, type ModelCandidate } from "./models.config";
 
@@ -12,10 +13,10 @@ export function circuitFailure(state: CircuitState, now: number): CircuitState {
 export interface CircuitStore { isOpen(provider: GatewayName): Promise<boolean>; success(provider: GatewayName): Promise<void>; failure(provider: GatewayName): Promise<void> }
 export function gatewayPreference() { const value = process.env.GATEWAY_PREFERENCE; return value === "kie" || value === "zenmux" ? value : "auto"; }
 export function candidatesFor(logical: LogicalModel, preference = gatewayPreference()): readonly ModelCandidate[] {
-  if(logical==="llm-agent"||logical==="llm-vision")return models[logical].filter(c=>c.provider==="zenmux");
+  if(logical==="llm-agent"||logical==="llm-vision")return usesGoogleAgent()?[googleAgentCandidate()]:models[logical];
   void preference;return imageRouteCandidates(models[logical][0]);
 }
-export function gatewayConfigured(provider: GatewayName) { return Boolean(process.env[provider === "kie" ? "KIE_API_KEY" : "ZENMUX_API_KEY"]?.trim()); }
+export function gatewayConfigured(provider: GatewayName) { return Boolean(gatewayKey(provider)); }
 export type RouteHooks<T> = {
   start(candidate: ModelCandidate, fallback: boolean): Promise<string>;
   success(id: string, result: T, duration: number): Promise<void>;
@@ -33,10 +34,11 @@ export async function routeCall<T>(options: {
   // 汇总保留扣费不确定标记；图片仅允许按同款映射切换一次，原请求仍保留审计。
   let uncertain = false;
   const list=options.candidates??candidatesFor(options.logical);
-  for (const candidate of list.filter(c=>options.logical.startsWith("llm-")?c.provider==="zenmux":true)) {
+  const isAgent = options.logical === "llm-agent" || options.logical === "llm-vision";
+  for (const candidate of list.filter(c=>isAgent?c.provider!=="kie":c.provider!=="google")) {
     if (!candidate.model || !(options.configured ?? gatewayConfigured)(candidate.provider) || options.excluded?.includes(`${candidate.provider}:${candidate.model}`)) continue;
     lastProvider = candidate.provider;
-    if (!options.probe && await options.circuit.isOpen(candidate.provider)) { failures.push(`${candidate.provider === "kie" ? "KIE" : "ZenMux"} 已熔断`); fallback = true; continue; }
+    if (!options.probe && await options.circuit.isOpen(candidate.provider)) { failures.push(`${gatewayLabels[candidate.provider]} 已熔断`); fallback = true; continue; }
     const id = await options.hooks.start(candidate, fallback);
     const start = now();
     let result: T;
@@ -55,5 +57,8 @@ export async function routeCall<T>(options: {
     if (!options.isSuccessful || options.isSuccessful(result)) await options.circuit.success(candidate.provider);
     return { result, candidate, fallback, attemptId: id, warnings: failures };
   }
-  throw new GatewayError(lastProvider, failures.length ? `${failures.join('；')}；已检查可用备用线路，仍未成功，请稍后重试` : "没有可用网关，请配置 API Key 后重启服务", 503, true, uncertain);
+  const provider = isAgent && list.length === 1 ? list[0].provider : lastProvider;
+  const unavailable = provider === "google" ? "未配置 GEMINI_API_KEY，请检查本地配置后重启服务" : "没有可用网关，请配置 API Key 后重启服务";
+  const detail = isAgent && list.length === 1 ? failures.join("；") : `${failures.join("；")}；已检查可用备用线路，仍未成功，请稍后重试`;
+  throw new GatewayError(provider, failures.length ? detail : unavailable, 503, true, uncertain);
 }

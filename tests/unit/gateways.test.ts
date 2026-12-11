@@ -31,7 +31,7 @@ test("备用线路的已知错误不能抹掉前一线路的扣费不确定状�
 const candidates: ModelCandidate[] = [{ provider: "zenmux", model: "google/gemini-nano-banana-2.1", supportsTools: false, pricing: { currency: "USD" } }, { provider: "kie", model: "nano-banana-2-1", supportsTools: false, pricing: { currency: "credits" } }];
 function setup() {
   let now = 1_000_000;
-  const states = { zenmux: emptyCircuit(), kie: emptyCircuit() };
+  const states = { zenmux: emptyCircuit(), kie: emptyCircuit(), google: emptyCircuit() };
   const calls: string[] = [], logs: { provider: string; fallback: boolean; status?: string }[] = [];
   const circuit: CircuitStore = { async isOpen(p) { return (states[p].openUntil ?? 0) > now; }, async success(p) { states[p] = emptyCircuit(); }, async failure(p) { if (states[p].openUntil && states[p].openUntil! <= now) states[p] = emptyCircuit(); states[p] = circuitFailure(states[p], now); } };
   const hooks = { async start(c: ModelCandidate, fallback: boolean) { logs.push({ provider: c.provider, fallback }); return String(logs.length - 1); }, async success(id: string) { logs[Number(id)].status = "success"; }, async failure(id: string) { logs[Number(id)].status = "failed"; } };

@@ -11,11 +11,13 @@ import { gatewayException } from "./gateway-error";
 import { assertUsdQuota } from "./quota";
 import { costFields, estimateLlmUsd, imageInputTokens } from "./gateway-cost";
 import {assertProductActive} from "./product-deletion";
+import { models } from "./models.config";
 
 export async function chatWithGateway(logical: "llm-vision" | "llm-agent", input: LLMInput, context: { userId: string; productId?: string; sessionId?: string; provider?: GatewayName; candidate?: ModelCandidate; validate?: (result: LLMResult, candidate: ModelCandidate) => void }) {
   const photos = await db.asset.findMany({ where: { id: { in: (input.images ?? []).map(p => p.id) } }, select: { width: true, height: true } });
   const inputEstimate = JSON.stringify(input.messages).length + imageInputTokens(photos);
-  return routeCall({ logical, circuit: databaseCircuit, probe: Boolean(context.provider), candidates: context.candidate ? [context.candidate] : context.provider ? candidatesFor(logical).filter(c => c.provider === context.provider) : undefined,
+  const candidates = context.candidate ? [context.candidate] : context.provider === "zenmux" ? models[logical] : context.provider ? candidatesFor(logical).filter(c => c.provider === context.provider) : candidatesFor(logical);
+  return routeCall({ logical, circuit: databaseCircuit, probe: Boolean(context.provider), candidates,
     async call(candidate) { const result = await llmProvider(candidate).chat(input); try { context.validate?.(result, candidate); } catch (error) { const failure = gatewayException(candidate.provider, error); Object.assign(failure, { cost: result.cost, usage: result.usage, externalGenerationId: result.externalGenerationId }); throw failure; } return result; },
     hooks: {
       async start(candidate, fallback) {
@@ -32,7 +34,7 @@ export async function chatWithGateway(logical: "llm-vision" | "llm-agent", input
       },
       async success(id, result, durationMs) {
         const call = await db.llmCall.findUniqueOrThrow({ where: { id } });
-        const candidate = context.candidate ?? candidatesFor(logical).find(c => c.provider === call.provider && c.model === call.model)!;
+        const candidate = candidates.find(c => c.provider === call.provider && c.model === call.model)!;
         const estimate = result.usage.totalTokens ? estimateLlmUsd(candidate, result.usage.inputTokens, result.usage.outputTokens) : Number(call.reservedUsd);
         await db.llmCall.update({ where: { id }, data: { status: "success", error:null, completedAt: new Date(), durationMs, ...costFields(result.cost, estimate), reservedUsd: 0, ...result.usage, externalGenerationId: result.externalGenerationId, ...(call.provider === "zenmux" ? { billingState: result.externalGenerationId ? "pending" : "unavailable", nextBillingAt: result.externalGenerationId ? new Date(Date.now() + 5 * 60_000) : null } : {}) } });
       },

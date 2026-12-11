@@ -11,6 +11,7 @@ import {packSnapshot} from "./image-packs";
 import {chatWithGateway} from "./llm-router";
 import {profileFields,emptyProfile,profileLabels} from "./profile-rules";
 import {settingsOf,selectedCandidate} from "./studio-models";
+import {GOOGLE_AGENT_NAME} from "./google-agent-config";
 import {uploadProductDocuments} from "./product-documents";
 import {StudioError} from "./studio-error";
 import {proposeVisualPlan} from "./visual-planning";
@@ -27,14 +28,14 @@ export async function studioSnapshot(productId:string,userId:string){
 export type StudioSnapshot=Awaited<ReturnType<typeof studioSnapshot>>;
 export const selectionSchema=z.object({agentId:z.string(),imageId:z.string(),imageIds:z.array(z.string()).min(1).max(5),auto:z.boolean(),qualities:z.record(z.string(),z.enum(["auto","standard","fine"])).optional(),webEnabled:z.boolean().optional(),resolution:z.enum(["auto","1K","2K","4K"]).optional()}).strict();
 export async function updateStudioSettings(productId:string,userId:string,input:unknown){
- const selected=selectionSchema.parse(input),session=await agentSession(productId,userId);
- await selectedCandidate("agent",selected);await selectedCandidate("image",selected);for(const id of selected.imageIds)await selectedCandidate("image",{...selected,auto:false,imageId:id});
+ const selection=selectionSchema.parse(input),selected={...selection,agentId:settingsOf(selection).agentId??selection.agentId},session=await agentSession(productId,userId);
+ const agent=await selectedCandidate("agent",selected);await selectedCandidate("image",selected);for(const id of selected.imageIds)await selectedCandidate("image",{...selected,auto:false,imageId:id});
  const previous=await db.$transaction(async tx=>{
   await tx.$queryRaw`SELECT id FROM "AgentSession" WHERE id=${session.id} FOR UPDATE`;
   const current=await tx.agentSession.findUniqueOrThrow({where:{id:session.id}}),previous=settingsOf(current.settings);
   await tx.agentSession.update({where:{id:session.id},data:{settings:json({...previous,...selected})}});return previous;
  });
- if(previous.agentId&&previous.agentId!==selected.agentId){const model=await db.studioModel.findUniqueOrThrow({where:{id:selected.agentId}});await message(session.id,productId,"system","已切换智能体为 "+model.name);}
+ if(previous.agentId&&previous.agentId!==selected.agentId){const name=agent.provider==="google"?GOOGLE_AGENT_NAME:(await db.studioModel.findUniqueOrThrow({where:{id:selected.agentId}})).name;await message(session.id,productId,"system","已切换智能体为 "+name);}
 }
 async function message(sessionId:string,productId:string,role:"assistant"|"system"|"user",text:string){await db.chatMessage.create({data:{sessionId,productId,role,content:{text}}});}
 export async function createStudioTask(userId:string,form:FormData){

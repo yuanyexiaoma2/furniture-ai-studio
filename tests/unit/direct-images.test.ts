@@ -43,6 +43,12 @@ test("单张参考图冻结顺序并实际进入请求，跨商品或已删除�
  const tx={studioLibraryEntry:{findUnique:async()=>null},product:{findUnique:async()=>({id:"p"})},asset:{findMany:async()=>assets}} as unknown as Prisma.TransactionClient;
  const prepared=await prepareDirectImage(tx,{...selection,productId:"p",referenceAssetIds:["a","b"]},candidate);
  assert.deepEqual(prepared.input.referenceAssetIds,["a","b"]);assert.deepEqual(prepared.input.referenceUsage.map(r=>r.assetId),["a","b"]);
+ const gpt=imageCandidate(kieImageModels.find(spec=>spec.id==="image-gpt-26")!);
+ const gptSelection={...selection,modelId:"image-gpt-26"};
+ const textOnly=await prepareDirectImage(tx,gptSelection,gpt);
+ assert.equal(textOnly.input.selectedCandidate.model,"gpt-image-2-6/sunburst-text-to-image");
+ const withPhoto=await prepareDirectImage(tx,{...gptSelection,productId:"p",referenceAssetIds:["a","b"]},gpt);
+ assert.equal(withPhoto.input.selectedCandidate.model,"gpt-image-2-6/sunburst-image-to-image");
  assets.pop();await assert.rejects(prepareDirectImage(tx,{...selection,productId:"p",referenceAssetIds:["a","b"]},candidate),/已删除或不属于/);
  assert.throws(()=>directReferenceSnapshot(imageCandidate(kieImageModels[4]),Array.from({length:4},(_,i)=>({assetId:String(i),role:"reference",purpose:"参考"}))),/不会静默省略/);
  assert(!directImageSchema.safeParse({...selection,referenceAssetIds:["a","a"]}).success);

@@ -131,7 +131,15 @@ export async function approveAgentCard(sessionId: string, cardId: string, change
         // 美工只能改画面选择，不能通过确认请求替换身份、来源或产品归属。
         const freshSession=await tx.agentSession.findUniqueOrThrow({where:{id:sessionId}});
         const pool=[...new Map([...(saved.conversationImages??[]),...conversationImages(freshSession.settings)].map(i=>[i.assetId,i])).values()];
-        const plan=await confirmVisualPlan(tx,session.productId,{...saved,...(pool.length||saved.conversationImages?{conversationImages:pool}:{}),slots:edited.slots.map(s=>({...s,adaptedReferences:saved.slots.find(p=>p.key===s.key)?.adaptedReferences,directions:saved.slots.find(p=>p.key===s.key)?.directions}))});
+        const plan=await confirmVisualPlan(tx,session.productId,{
+          ...saved,...(pool.length||saved.conversationImages?{conversationImages:pool}:{}),
+          slots:edited.slots.map(slot=>{
+            const original=saved.slots.find(s=>s.key===slot.key)!;
+            const selected=original.directions?.find(d=>d.id===slot.selectedDirectionId)??original;
+            return {...slot,adaptedReferences:original.adaptedReferences,directions:original.directions,
+              libraryAdaptations:selected.libraryAdaptations,referenceArrangement:selected.referenceArrangement,qualityChecks:selected.qualityChecks};
+          }),
+        });
         const original=visualPlanSchema.parse(raw.originalVisualPlan??saved);
         await tx.agentCard.update({where:{id:cardId},data:{data:json({...raw,originalVisualPlan:original,confirmedVisualPlan:plan,planDiff:visualPlanDiff(original,plan),confirmedAt:new Date().toISOString(),confirmedById:session.createdById})}});
         proposal=planToProposal(plan);

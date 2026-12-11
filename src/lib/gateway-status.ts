@@ -4,10 +4,12 @@ import { databaseCircuit, gatewayCircuitState } from "./gateway-circuit";
 import { gatewayConfigured, gatewayPreference, candidatesFor } from "./gateway-router";
 import { models, type LogicalModel } from "./models.config";
 import type { GatewayName } from "./gateway-error";
+import { usesGoogleAgent } from "./google-agent-config";
 
 export async function gatewayStatus() {
   const since = new Date(Date.now() - 24 * 3600_000);
-  const gateways = await Promise.all((["zenmux", "kie"] as GatewayName[]).map(async provider => {
+  const providers: GatewayName[] = usesGoogleAgent() ? ["google", "zenmux", "kie"] : ["zenmux", "kie"];
+  const gateways = await Promise.all(providers.map(async provider => {
     const [images, llms, open, circuit] = await Promise.all([
       db.generationAttempt.findMany({ where: { provider, createdAt: { gte: since } },include:{job:{select:{input:true}}} }),
       db.llmCall.findMany({ where: { provider, createdAt: { gte: since } } }),

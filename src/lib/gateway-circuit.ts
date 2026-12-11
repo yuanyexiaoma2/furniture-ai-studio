@@ -2,9 +2,9 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { db } from "./db";
 import { circuitFailure, emptyCircuit, type CircuitStore } from "./gateway-router";
-import type { GatewayName } from "./gateway-error";
+import { gatewayKey, type GatewayName } from "./gateway-error";
 
-function credentialHash(provider: GatewayName) { return createHash("sha256").update(process.env[provider === "kie" ? "KIE_API_KEY" : "ZENMUX_API_KEY"]?.trim() ?? "").digest("hex"); }
+function credentialHash(provider: GatewayName) { return createHash("sha256").update(gatewayKey(provider) ?? "").digest("hex"); }
 export async function gatewayCircuitState(provider: GatewayName) {
   const state = await db.gatewayCircuit.findUnique({ where: { provider } });
   return state?.credentialHash === credentialHash(provider) ? state : null;

@@ -115,7 +115,7 @@ test("对话修改的1K、2K、4K与Auto设置进入实际KIE请求和费用估�
  }finally{if(previous===undefined)delete process.env.KIE_API_KEY;else process.env.KIE_API_KEY=previous;}
 });
 test("当前全部模型输入上限均有登记；未知模型不退化成文字参考",()=>{
- assert.deepEqual(kieImageModels.map(s=>imageReferenceLimit(imageCandidate(s))),[10,16,10,8,3]);
+ assert.deepEqual(kieImageModels.map(s=>imageReferenceLimit(imageCandidate(s))),[10,16,10,8,3,14,16]);
  assert.equal(imageReferenceLimit({provider:"zenmux",model:"google/gemini-nano-banana-2.1"}),14);
  assert.throws(()=>imageReferenceLimit({provider:"kie",model:"unknown"}),/多图.*不会改成文字/);
 });
@@ -154,7 +154,7 @@ test("冻结、报价输入和最终KIE提交都保留实拍与图位参考及�
  assert.deepEqual(s.prepared.input.visualPlan.slot.references,styles);
 });
 test("所有KIE模型的最终请求确实带图，不以文字描述冒充图片",async()=>{
- for(const spec of kieImageModels){const c=imageCandidate(spec),s=await scene(c),body=await kieBody(s.prepared.input,c);const field=spec.format==="banana"?"image_input":spec.format==="gpt25"?"input_urls":"image_urls";assert.deepEqual(body[field],s.prepared.input.referenceAssetIds.map(id=>"https://fixture.invalid/"+id+".png"));}
+ for(const spec of kieImageModels){const c=imageCandidate(spec),s=await scene(c),body=await kieBody(s.prepared.input,c);const field=spec.format==="banana"?"image_input":spec.format==="qwen3"?"image_urls":"input_urls";assert.deepEqual(body[field],s.prepared.input.referenceAssetIds.map(id=>"https://fixture.invalid/"+id+".png"));}
 });
 test("Qwen超限先保留产品图，再按顺序保留参考图，并记录省略，费用仍按原公式计入实际输入数",async()=>{
  const s=await scene(qwen);assert.deepEqual(s.prepared.input.referenceAssetIds,["photo-a","photo-b","style-a"]);

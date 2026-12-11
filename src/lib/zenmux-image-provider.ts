@@ -1,7 +1,7 @@
 import "server-only";
 import {imageReferenceLimit} from "./generation-references";
-import {zenmuxImageModels} from "./image-models";
-import { GoogleGenAI,RawReferenceImage,type EditImageParameters,type GenerateContentParameters } from "@google/genai";
+import {gpt26ImageSize,ZENMUX_GPT26,zenmuxImageModels} from "./image-models";
+import { GoogleGenAI,RawReferenceImage,type EditImageParameters,type GenerateContentParameters,type GenerateImagesParameters } from "@google/genai";
 import { assetBytes } from "@/lib/asset-bytes";
 import { GatewayError, gatewayException } from "@/lib/gateway-error";
 import type { ImageProvider, ImageRequest, ImageGeneration } from "@/lib/image-provider";
@@ -9,9 +9,10 @@ import { models, IMAGE_TEXT_OUTPUT_BUDGET } from "./models.config";
 import { imageUsageUsd } from "./gateway-cost";
 import { expansionGuide } from "./expanded-edit";
 
-type Client = { models: { generateContent: (input: GenerateContentParameters) => Promise<unknown>;editImage?:(input:EditImageParameters)=>Promise<unknown> } };
+type Client = { models: { generateContent: (input: GenerateContentParameters) => Promise<unknown>;editImage?:(input:EditImageParameters)=>Promise<unknown>;generateImages?:(input:GenerateImagesParameters)=>Promise<unknown> } };
 type Part = { inlineData?: { data?: string; mimeType?: string }; inline_data?: { data?: string; mime_type?: string } };
 type Reply = { responseId?: string; response_id?: string; promptFeedback?: { blockReason?: string }; candidates?: { finishReason?: string; safetyRatings?: { blocked?: boolean }[]; content?: { parts?: Part[] } }[]; usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number } };
+type VertexReply = {generatedImages?:{image?:{imageBytes?:string};raiFilteredReason?:string}[];sdkHttpResponse?:{headers?:Record<string,string>}};
 
 export class ZenMuxImageProvider implements ImageProvider {
   constructor(private model = models["scene-main"].find(c => c.provider === "zenmux")!.model, private injected?: Client, private read = assetBytes) {}
@@ -28,9 +29,19 @@ export class ZenMuxImageProvider implements ImageProvider {
       const registered=zenmuxImageModels.find(m=>m.candidate.model===this.model);
       if(registered?.candidate.imageProtocol==="vertex-edit"){
         const client=this.injected??new GoogleGenAI({apiKey:process.env.ZENMUX_API_KEY!.trim(),vertexai:true,httpOptions:{baseUrl:process.env.ZENMUX_VERTEX_BASE_URL?.trim()||"https://zenmux.ai/api/vertex-ai",apiVersion:"v1",timeout:90000,retryOptions:{attempts:1}}});
-        if(!client.models.editImage)throw new GatewayError("zenmux","当前客户端未提供官方editImage协议",400,false);
-        const referenceImages=await Promise.all(input.referenceImages.map(async(reference,index)=>{const file=await this.readReference(reference);return Object.assign(new RawReferenceImage(),{referenceId:index+1,referenceImage:{imageBytes:file.bytes.toString("base64"),mimeType:file.mime}});}));
-        const response=await client.models.editImage({model:this.model,prompt:input.prompt,referenceImages,config:{numberOfImages:1,outputMimeType:input.outputFormat==="jpg"?"image/jpeg":"image/png",...(input.aspectRatio!=="auto"?{aspectRatio:input.aspectRatio}:{}),httpOptions:{extraBody:{imageSize:zenmuxImageSize(input.resolution,input.aspectRatio),resolution:input.resolution}}}}) as {generatedImages?:{image?:{imageBytes?:string};raiFilteredReason?:string}[];sdkHttpResponse?:{headers?:Record<string,string>}};
+        const gpt26=this.model===ZENMUX_GPT26;
+        const imageSize=gpt26?gpt26ImageSize(input.resolution,input.aspectRatio):zenmuxImageSize(input.resolution,input.aspectRatio);
+        if(!imageSize)throw new GatewayError("zenmux","图片比例参数无效",400,false);
+        const params={model:this.model,prompt:input.prompt,config:{numberOfImages:1,outputMimeType:input.outputFormat==="jpg"?"image/jpeg":"image/png",...(!gpt26&&input.aspectRatio!=="auto"?{aspectRatio:input.aspectRatio}:{}),httpOptions:{extraBody:gpt26?{imageSize,quality:"medium"}:{imageSize,resolution:input.resolution}}}};
+        let response:VertexReply;
+        if(gpt26&&!input.referenceImages.length){
+          if(!client.models.generateImages)throw new GatewayError("zenmux","当前客户端未提供官方generateImages协议",400,false);
+          response=await client.models.generateImages(params) as VertexReply;
+        }else{
+          if(!client.models.editImage)throw new GatewayError("zenmux","当前客户端未提供官方editImage协议",400,false);
+          const referenceImages=await Promise.all(input.referenceImages.map(async(reference,index)=>{const file=await this.readReference(reference);return Object.assign(new RawReferenceImage(),{referenceId:index+1,referenceImage:{imageBytes:file.bytes.toString("base64"),mimeType:file.mime}});}));
+          response=await client.models.editImage({...params,referenceImages}) as VertexReply;
+        }
         if(response.generatedImages?.some(i=>i.raiFilteredReason))throw new GatewayError("zenmux","内容被安全策略拦截",422,false);
         const images=response.generatedImages?.flatMap(i=>i.image?.imageBytes?[Buffer.from(i.image.imageBytes,"base64")]:[])??[];
         if(!images.length)throw new GatewayError("zenmux","返回内容中没有图片",502,true);

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {setModelVisibility} from "../../src/lib/model-visibility";
 import {canonicalAgentId,probeWarning,preserveProbeHistory,studioAgents} from "../../src/lib/agent-models";
 import {candidatesFor,routeCall,type CircuitStore} from "../../src/lib/gateway-router";
-import {imageRouteCandidates,kieImageModels,imageCandidate,zenmuxImageModels} from "../../src/lib/image-models";
+import {imageRouteCandidates,kieImageModels,imageCandidate,ZENMUX_GPT26,zenmuxImageModels} from "../../src/lib/image-models";
 import {GatewayError} from "../../src/lib/gateway-error";
 import {llmProvider} from "../../src/lib/gateway-providers";
 import {imageAttemptTotals} from "../../src/lib/gateway-cost";
@@ -32,14 +32,15 @@ test("Flash只保留一个规范定义和默认ID，归档原KIE探测数据不�
  const old={toolCalls:20,parameterCorrect:16,contextStable:20},merged=preserveProbeHistory({toolCalls:20,parameterCorrect:20},[{id:"agent-flash",candidate:{provider:"kie",model:"gemini-3-8-flash-openai"},probe:old}]);
  assert.equal(merged.parameterCorrect,20);assert.deepEqual((merged.history[0] as {probe:unknown}).probe,old);assert.equal((merged.history[0] as {provider:string}).provider,"kie");
 });
-test("所有网关偏好下LLM仅ZenMux，生产工厂拒绝KIE LLM",async()=>{
+test("未启用 Google 时保留原 ZenMux 路线，生产工厂始终拒绝 KIE LLM",async()=>{
  for(const preference of ["auto","kie","zenmux"])for(const logical of ["llm-agent","llm-vision"] as const)assert(candidatesFor(logical,preference).every(c=>c.provider==="zenmux"));
- assert(studioAgents.every(m=>m.candidate.provider==="zenmux"));assert.throws(()=>llmProvider({...primary,supportsTools:true}),/只允许ZenMux/);
+ assert(studioAgents.every(m=>m.candidate.provider==="zenmux"));assert.throws(()=>llmProvider({...primary,supportsTools:true}),/不走 KIE/);
  const h=harness(),calls:string[]=[];await assert.rejects(routeCall({logical:"llm-agent",candidates:[studioAgents[0].candidate,primary],configured:()=>true,...h,call:async c=>{calls.push(c.provider);throw new GatewayError(c.provider,"上游失败",503);}}));assert.deepEqual(calls,["zenmux"]);
 });
-test("五款生图精确匹配同款，不把Qwen标准版换成Pro，KIE始终排第一",()=>{
+test("生图精确匹配同款并优先 KIE",()=>{
  assert.deepEqual(kieImageModels.map(s=>imageRouteCandidates(imageCandidate(s)).map(c=>c.model)),[
-  ["nano-banana-2-1","google/gemini-nano-banana-2.1"],["gpt-image-2-5-sunburst-image-to-image","openai/gpt-image-2.5-sunburst"],["nano-banana-2","google/gemini-3.1-flash-image"],["nano-banana-pro","google/gemini-3-pro-image"],["qwen3/image-to-image","qwen/qwen-image-3.0"]
+  ["nano-banana-2-1","google/gemini-nano-banana-2.1"],["gpt-image-2-5-sunburst-image-to-image","openai/gpt-image-2.5-sunburst"],["nano-banana-2","google/gemini-3.1-flash-image"],["nano-banana-pro","google/gemini-3-pro-image"],["qwen3/image-to-image","qwen/qwen-image-3.0"],
+  ["nano-banana-3","google/gemini-nano-banana-3"],["gpt-image-2-6/sunburst-image-to-image","openai/gpt-image-2.6-sunburst"]
  ]);
  for(const m of zenmuxImageModels)assert.equal(imageRouteCandidates(m.candidate)[0].provider,"kie");
  assert.equal(candidatesFor("scene-main","zenmux")[0].provider,"kie");
@@ -69,6 +70,25 @@ test("GPT/Qwen通过官方editImage协议发送原顺序图片、提示词和原
  try{for(const registry of zenmuxImageModels.filter(m=>m.candidate.imageProtocol==="vertex-edit")){
   let observed:unknown;const provider=new ZenMuxImageProvider(registry.candidate.model,{models:{generateContent:async()=>assert.fail("不得用Google generateContent调用非Google模型"),editImage:async body=>{observed=body;return {generatedImages:[{image:{imageBytes:Buffer.from("image").toString("base64")}}]};}}},async id=>({bytes:Buffer.from(id),mime:"image/png"}));
   const request:ImageRequest={prompt:"完全相同的最终提示词",referenceImages:[{id:"product"},{id:"ref-light"}],aspectRatio:"3:4",resolution:"2K",outputFormat:"png"};await provider.generate(request);
-  const body=observed as {model:string;prompt:string;referenceImages:{referenceId:number;referenceImage:{imageBytes:string}}[];config:{aspectRatio:string;httpOptions:{extraBody:{resolution:string}}}};assert.equal(body.model,registry.candidate.model);assert.equal(body.prompt,request.prompt);assert.equal(body.config.aspectRatio,request.aspectRatio);assert.equal(body.config.httpOptions.extraBody.resolution,"2K");assert.deepEqual(body.referenceImages.map(r=>Buffer.from(r.referenceImage.imageBytes,"base64").toString()),["product","ref-light"]);
+  const body=observed as {model:string;prompt:string;referenceImages:{referenceId:number;referenceImage:{imageBytes:string}}[];config:{aspectRatio?:string;httpOptions:{extraBody:Record<string,string>}}};
+  assert.equal(body.model,registry.candidate.model);assert.equal(body.prompt,request.prompt);
+  if(body.model===ZENMUX_GPT26)assert.deepEqual(body.config.httpOptions.extraBody,{imageSize:"1536x2048",quality:"medium"});
+  else{assert.equal(body.config.aspectRatio,request.aspectRatio);assert.equal(body.config.httpOptions.extraBody.resolution,"2K");}
+  assert.deepEqual(body.referenceImages.map(r=>Buffer.from(r.referenceImage.imageBytes,"base64").toString()),["product","ref-light"]);
  }}finally{if(previous===undefined)delete process.env.ZENMUX_API_KEY;else process.env.ZENMUX_API_KEY=previous;}
+});
+test("GPT Image 2.6 纯文字回退保持 4K 方图和 medium 画质（零外网）",async()=>{
+ const previous=process.env.ZENMUX_API_KEY;process.env.ZENMUX_API_KEY="local-test";
+ try{
+  const provider=new ZenMuxImageProvider(ZENMUX_GPT26,{models:{
+   generateContent:async()=>assert.fail("不应走 Gemini 协议"),
+   editImage:async()=>assert.fail("不应把纯文字当作编辑"),
+   generateImages:async body=>{
+    assert.equal(body.model,ZENMUX_GPT26);
+    assert.deepEqual(body.config?.httpOptions?.extraBody,{imageSize:"2880x2880",quality:"medium"});
+    return {generatedImages:[{image:{imageBytes:Buffer.from("image").toString("base64")}}]};
+   },
+  }});
+  assert.equal((await provider.generate({prompt:"一把椅子",referenceImages:[],aspectRatio:"1:1",resolution:"4K",outputFormat:"png"})).kind,"done");
+ }finally{if(previous===undefined)delete process.env.ZENMUX_API_KEY;else process.env.ZENMUX_API_KEY=previous;}
 });

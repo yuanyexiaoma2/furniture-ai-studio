@@ -1,5 +1,9 @@
 # 生图模型与默认网关 · 2026-10-27
 
+2026-12-11 新增 [Nano Banana 3](https://kie.ai/nano-banana-3) 和 [GPT Image 2.6 Sunburst](https://kie.ai/gpt-image-2-6?model=gpt-image-2-6%2Fsunburst-image-to-image)。两款当前均提供 1K、2K、4K。Nano Banana 3 分别为 4、6、9 积分。GPT Image 2.6 使用 medium，按文本输入、图片输入和图片输出 token 计费，实际用量以 KIE 回填为准。GPT Image 2.6 有参考图时用 `gpt-image-2-6/sunburst-image-to-image` 与 `input_urls`，无参考图时用 `gpt-image-2-6/sunburst-text-to-image`。
+
+已运行的环境可执行 `npm run configure:models -- image-banana-3 image-gpt-26` 单独登记两款模型，再发布 Web 和 worker。下文是 2026-10-27 的接入记录。
+
 智能体缺省为ZenMux的Gemini 3.8 Flash；生图和编辑的缺省网关为KIE。保留原来的默认Nano Banana 2.1，新增四个可手动选择的模型。现有明确保存的会话选择保留，手动指定模型后生成任务冻结对应candidate，不依靠模型名称猜网关。
 
 体验入口：刷新工作台，点击“生图模型”。如需固定使用某一个模型，先关闭Auto再单选；当前Auto沿用原默认模型选择逻辑。

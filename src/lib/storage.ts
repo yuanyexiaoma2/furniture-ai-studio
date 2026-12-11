@@ -1,5 +1,5 @@
 import "server-only";
-import { GetObjectCommand, PutObjectCommand, DeleteObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, DeleteObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import sharp from "sharp";
 
 export const MAX_PHOTO_BYTES = 30 * 1024 * 1024;
@@ -46,6 +46,14 @@ export async function readObject(key: string) {
   const object = await storage().send(new GetObjectCommand({ Bucket: bucket(), Key: key }));
   if (!object.Body) throw new Error("未找到参考图文件");
   return { bytes:Buffer.from(await object.Body.transformToByteArray()), mime:object.ContentType||"application/octet-stream" };
+}
+export async function hasStoredPhoto(key:string) {
+  try {
+    const object = await storage().send(new HeadObjectCommand({ Bucket: bucket(), Key: key }));
+    return Boolean(object.ContentLength && isPhoto(object.ContentType ?? ""));
+  } catch {
+    return false;
+  }
 }
 export async function storedPhotoSize(storageKey:string){
   const {bytes}=await readObject(storageKey);
