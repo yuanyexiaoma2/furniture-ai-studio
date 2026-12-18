@@ -66,6 +66,7 @@ test("首批融合：刷新恢复布局和便签、选图引用、进度留存�
   await page.unroute("**"+snapshotUrl);
   await expect(page.getByTestId("rf__node-"+assets[2])).toHaveAttribute("style",/translate\(550px, 240px\)/);
   await expect(page.getByLabel("画布便签")).toHaveValue("出图时刚写的便签自动保留");await expect(page.locator(".t11-save-status")).toHaveCount(0);
+  await page.getByRole("button",{name:/创作进度/}).click();
   const toolProgress=page.getByRole("region",{name:"创作执行进度"});await expect(toolProgress).toContainText("查看引用图片");await expect(toolProgress).toContainText("未完成");
   let requestBody:Record<string,unknown>|undefined;
   await page.route(`**/api/products/${productId}/agent`,async route=>{requestBody=route.request().postDataJSON();const body=[{type:"tool",name:"inspect_canvas",callId:"browser-stream",status:"running"},{type:"tool",name:"inspect_canvas",callId:"browser-stream",status:"success",summary:"已核对选中图片"},{type:"delta",text:"已看到你选中的候选图。"},{type:"done"}].map(e=>"data: "+JSON.stringify(e)+"\n\n").join("");await route.fulfill({status:200,contentType:"text/event-stream",body});});

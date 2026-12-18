@@ -1,15 +1,14 @@
 import {test,expect} from "@playwright/test";
 import {build} from "esbuild";
 import {createServer,type Server} from "node:http";
-import {readFileSync,readdirSync} from "node:fs";
-import {resolve} from "node:path";
+import {creativeStyles} from "./fixtures/creative-styles";
 let server:Server,origin:string;
 test.beforeAll(async()=>{
  const result=await build({entryPoints:["tests/fixtures/sku-gallery-browser.tsx"],bundle:true,write:false,platform:"browser",format:"iife",jsx:"automatic",define:{"process.env.NODE_ENV":'"development"',"process.env":'{}'},plugins:[{name:"隔离路由",setup(b){
   b.onResolve({filter:/^next\/(navigation|link|dynamic)$/},args=>({path:args.path,namespace:"test-next"}));
   b.onLoad({filter:/.*/,namespace:"test-next"},args=>({resolveDir:process.cwd(),loader:"tsx",contents:args.path.endsWith("navigation")?`const router={push:()=>{},replace:()=>{}};export const useRouter=()=>router;export const useSearchParams=()=>new URLSearchParams(location.search);export const usePathname=()=>location.pathname;`:args.path.endsWith("link")?`import React from 'react';export default function Link({children,...props}){return <a {...props}>{children}</a>}`:`import React from 'react';export default function dynamic(){return ()=>null}`}));
  }}]});
- const chunks=resolve(".next/static/chunks"),css=readdirSync(chunks).filter(f=>f.endsWith(".css")).map(f=>readFileSync(resolve(chunks,f),"utf8")).join("\n");
+ const css=creativeStyles();
  server=createServer((req,res)=>{if(req.url==="/bundle.js"){res.setHeader("Content-Type","text/javascript");res.end(result.outputFiles[0].contents);}else if(req.url==="/style.css"){res.setHeader("Content-Type","text/css");res.end(css);}else{res.setHeader("Content-Type","text/html");res.end('<!doctype html><html><head><link rel="stylesheet" href="/style.css"></head><body><div id="root"></div><script src="/bundle.js"></script></body></html>');}});
  await new Promise<void>(done=>server.listen(0,"127.0.0.1",done));const address=server.address();if(!address||typeof address==="string")throw Error("测试服务未启动");origin=`http://127.0.0.1:${address.port}`;
 });
@@ -35,7 +34,7 @@ test("SKU卡片删除：取消不请求、失败保留、确认移除、撤销�
   unexpected.push(path);await route.abort();
  });
  await page.goto(origin+"/skus");const button=page.getByRole("button",{name:"项目操作 可删除项目",exact:true});await expect(button).toBeAttached();
- await expect(button).toHaveCSS("opacity","0");await expect(button).toHaveCSS("border-style","none");await expect(button).toHaveCSS("box-shadow","none");
+ await expect(button).toHaveCSS("opacity","0.55");await expect(button).toHaveCSS("border-style","none");await expect(button).toHaveCSS("box-shadow","none");
  await expect(page.getByRole("button",{name:"项目操作 只读项目",exact:true})).toHaveCount(0);
  const card=page.locator(".p-sku-card").filter({hasText:"可删除项目"});
  await card.hover();await expect(button).toHaveCSS("opacity","1");

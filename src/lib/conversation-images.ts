@@ -4,11 +4,11 @@ import {json} from "./agent-state";
 import {conversationImages,conversationImageSchema,type SlotReference} from "./generation-references";
 import {StudioError} from "./studio-error";
 
-export async function conversationImageState(sessionId:string){
- const session=await db.agentSession.findUniqueOrThrow({where:{id:sessionId}});
- const messages=await db.chatMessage.findMany({where:{sessionId,role:"user"},orderBy:[{createdAt:"asc"},{id:"asc"}],select:{content:true}});
+export async function conversationImageState(sessionId:string,client:Pick<typeof db,"agentSession"|"chatMessage"|"asset">=db){
+ const session=await client.agentSession.findUniqueOrThrow({where:{id:sessionId}});
+ const messages=await client.chatMessage.findMany({where:{sessionId,role:"user"},orderBy:[{createdAt:"asc"},{id:"asc"}],select:{content:true}});
  const ids=[...new Set(messages.flatMap(m=>{const c=m.content as {referenceAssetIds?:string[];referenceAssetId?:string};return [...c.referenceAssetIds??[],...c.referenceAssetId?[c.referenceAssetId]:[]];}))];
- const assets=await db.asset.findMany({where:{productId:session.productId,id:{in:ids},type:{not:"mask"},deletedAt:null},select:{id:true}});
+ const assets=await client.asset.findMany({where:{productId:session.productId,id:{in:ids},type:{not:"mask"},deletedAt:null},select:{id:true}});
  const valid=new Set(assets.map(a=>a.id)),images=conversationImages(session.settings).filter(i=>valid.has(i.assetId));
  return {images,assetIds:ids.filter(id=>valid.has(id)),unresolved:ids.filter(id=>valid.has(id)&&!images.some(i=>i.assetId===id))};
 }
@@ -41,7 +41,7 @@ export async function saveConversationImages(sessionId:string,raw:unknown){
   return {images,instruction:"图片用途已保存。参考图只使用purpose指定方面；用途不明确时用一句话追问，不创建确认卡。"};
  });
 }
-async function isDirectEditSource(sessionId:string,sourceAssetId:string){
+export async function isDirectEditSource(sessionId:string,sourceAssetId:string){
  const session=await db.agentSession.findUniqueOrThrow({where:{id:sessionId},select:{productId:true}});
  return !!await db.generationJob.findFirst({where:{productId:session.productId,status:"success",resultAssetIds:{array_contains:[sourceAssetId]},input:{path:["generationMode"],equals:"direct"}},select:{id:true}});
 }

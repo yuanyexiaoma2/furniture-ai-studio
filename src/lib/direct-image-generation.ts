@@ -15,9 +15,53 @@ import type {Prisma} from "@/generated/prisma/client";
 import type {ModelCandidate} from "./models.config";
 import {uploadProductDocuments} from "./product-documents";
 import {uploadIssue} from "./studio-rules";
-import {assertProductActive} from "./product-deletion";
+import {readObject,putObject,deleteObject} from "./storage";
+import {assertProductActive,lockActiveProduct} from "./product-deletion";
 import {runStudioRequest,studioRequestFingerprint} from "./studio-requests";
 import {candidatesFor} from "./gateway-router";
+
+const directProduct=(userId:string)=>({sku:"DIRECT-"+randomUUID(),name:"自由生图",category:"自由创作",dimensions:"",materials:"",colors:"",sellingPoints:[],createdById:userId});
+
+type HistoryImage={sourceProductId:string;sourceAssetId:string;productId?:string};
+async function historySource(tx:Prisma.TransactionClient,userId:string,selection:HistoryImage){
+ const {sourceProductId,sourceAssetId,productId}=selection;
+ await assertProductActive(tx,sourceProductId);
+ if(productId){
+  await assertProductActive(tx,productId);
+  const target=await tx.product.findFirst({where:{id:productId,createdById:userId,sku:{startsWith:"DIRECT-"}},select:{id:true}});
+  if(!target)throw new StudioError("请从单张生图开始新任务，再添加历史参考图",409);
+ }
+ const source=await tx.asset.findFirst({where:{id:sourceAssetId,type:"generated",productId:sourceProductId,deletedAt:null}});
+ if(!source||!await tx.generationJob.findFirst({where:{productId:sourceProductId,status:"success",resultAssetIds:{array_contains:[sourceAssetId]},slot:{deletedAt:null,pack:{isCurrent:true,productId:sourceProductId}}},select:{id:true}}))
+  throw new StudioError("历史图片已失效，请重新选择",404);
+ return source;
+}
+
+// 只复制历史图片，不沿用来源项目、会话或原提示词；重试取回同一份副本。
+export async function copyDirectReference(userId:string,selection:HistoryImage,requestKey:string){
+ return runStudioRequest(userId,"direct_reference",requestKey,await studioRequestFingerprint(selection,[]),async({checkpoint})=>{
+  const source=await historySource(db,userId,selection);
+  const object=await readObject(source.storageKey);
+  const productId=selection.productId??randomUUID(),storageKey="products/"+productId+"/references/"+randomUUID();
+  await putObject(storageKey,object.bytes,object.mime);
+  try{
+   return await db.$transaction(async tx=>{
+    for(const id of [...new Set([selection.sourceProductId,productId])].sort())await lockActiveProduct(tx,id);
+    const current=await historySource(tx,userId,selection);
+    if(current.storageKey!==source.storageKey)throw new StudioError("历史图片已变化，请重新选择",409);
+    if(!selection.productId)await tx.product.create({data:{id:productId,...directProduct(userId)}});
+    await tx.agentSession.upsert({where:{productId_createdById:{productId,createdById:userId}},create:{productId,createdById:userId},update:{}});
+    const asset=await tx.asset.create({data:{productId,storageKey,createdById:userId,type:"style_ref",width:source.width,height:source.height}});
+    const result={productId,assetId:asset.id};
+    await checkpoint(result,tx);
+    return result;
+   });
+  }catch(error){
+   await deleteObject(storageKey).catch(()=>undefined);
+   throw error;
+  }
+ });
+}
 
 export async function uploadDirectImages(userId:string,productId:string|undefined,files:File[],requestKey?:string){
  const issue=uploadIssue(files);
@@ -26,7 +70,7 @@ export async function uploadDirectImages(userId:string,productId:string|undefine
  if(productId)await assertProductActive(db,productId);
  return runStudioRequest(userId,"direct_upload",requestKey,await studioRequestFingerprint({productId:productId??null},files),async({checkpoint})=>{
  const id=productId??(await db.$transaction(async tx=>{
-  const product=await tx.product.create({data:{sku:"DIRECT-"+randomUUID(),name:"自由生图",category:"自由创作",dimensions:"",materials:"",colors:"",sellingPoints:[],createdById:userId}});
+  const product=await tx.product.create({data:directProduct(userId)});
   await checkpoint({productId:product.id,results:files.map(f=>({filename:f.name,error:"上传未完成，请在当前项目重新上传"}))},tx);
   return product;
  })).id;
@@ -42,12 +86,18 @@ export async function prepareDirectImage(tx:Prisma.TransactionClient,raw:DirectI
  if(selection.productId&&!await tx.product.findUnique({where:{id:selection.productId}}))throw new StudioError("商品不存在",404);
  if(selection.productId)await assertProductActive(tx,selection.productId);
  if(selection.referenceAssetIds.length&&!selection.productId)throw new StudioError("请先把参考图上传到当前工作台");
- const candidate=selected??await selectedCandidate("image",{auto:false,imageId:selection.modelId});
+ const candidate=selected??await selectedCandidate("image",{auto:false,imageId:selection.modelId},tx);
  if(selection.edit){
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${selection.productId!}, 0))`;
   await assertProductActive(tx,selection.productId!);
   const edit=selection.edit;
-  const prepared=await prepareEditInput(tx,selection.productId!,selection.prompt,selection.aspectRatio,selection.resolution,{sourceAssetId:edit.sourceAssetId},candidate,[],undefined,edit.tool==="expand"?edit.expansion:undefined,edit.tool==="recolor"?edit.appearanceChange:undefined,readSize);
+  const sourceJobId=edit.tool==="expand"?edit.sourceJobId:undefined;
+  if(sourceJobId){
+   const parent=await tx.generationJob.findFirst({where:{id:sourceJobId,productId:selection.productId,status:"success"},select:{input:true}});
+   const input=parent?.input as Record<string,unknown>|undefined;
+   if(input?.generationMode!=="direct"||input.tool!=="expand")throw new StudioError("请从本项目已完成的独立扩图结果继续操作",400);
+  }
+  const prepared=await prepareEditInput(tx,selection.productId!,selection.prompt,selection.aspectRatio,selection.resolution,{sourceAssetId:edit.sourceAssetId,...(sourceJobId?{sourceJobId}:{})},candidate,[],undefined,edit.tool==="expand"?edit.expansion:undefined,edit.tool==="recolor"?edit.appearanceChange:undefined,readSize);
   const input={...prepared.input,selectedCandidate:candidate,tool:edit.tool};
   const assets=await tx.asset.findMany({where:{id:{in:input.referenceAssetIds},productId:selection.productId,deletedAt:null}});
   const fingerprint=createHash("sha256").update(JSON.stringify({selection,input,estimate:prepared.estimate,assets:input.referenceAssetIds.map(id=>{const a=assets.find(a=>a.id===id);return [id,a?.storageKey,a?.width,a?.height];})})).digest("hex");
@@ -82,7 +132,7 @@ export async function submitDirectImage(userId:string,selection:DirectImageSelec
   const prepared=await deps.prepare(tx,selection);
   if(prepared.fingerprint!==fingerprint)throw new StudioError("提示词、模型或参考图已变化，请重新提交",409);
   await assertUsdQuota(tx,userId,prepared.estimate);
-  const productId=selection.productId??(await tx.product.create({data:{sku:"DIRECT-"+randomUUID(),name:"自由生图",category:"自由创作",dimensions:"",materials:"",colors:"",sellingPoints:[],createdById:userId}})).id;
+  const productId=selection.productId??(await tx.product.create({data:directProduct(userId)})).id;
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${productId}, 0))`;
   const session=await tx.agentSession.upsert({where:{productId_createdById:{productId,createdById:userId}},create:{productId,createdById:userId},update:{}});
   const pack=await tx.imagePack.findFirst({where:{productId,isCurrent:true}})??await tx.imagePack.create({data:{productId}});
@@ -120,7 +170,7 @@ export async function retryDirectImage(userId:string,productId:string,jobId:stri
   const expansion=input.expansion as {width:number;height:number}|undefined;
   const estimate=estimateImageUsd(candidate,input.resolution as "1K"|"2K"|"4K",String(input.prompt),assets.map(a=>expansion&&a.id===input.sourceAssetId?{...a,width:expansion.width,height:expansion.height}:a));
   await assertUsdQuota(tx,userId,estimate);
-  const id=await deps.enqueue(tx,{productId,sessionId:session.id,slotId:old.slotId,retryOfId:old.id,createdById:userId,logicalModel:old.logicalModel,reservedUsd:estimate,input:json({...input,selectedCandidate:candidate,directRequestKey:requestKey,submissionAttempted:false,uncertainCharge:false,autoRetryCount:0,referenceRetryCount:0,image_input:[],switchReason:null})});
+  const id=await deps.enqueue(tx,{productId,sessionId:session.id,slotId:old.slotId,retryOfId:old.id,createdById:userId,logicalModel:old.logicalModel,reservedUsd:estimate,input:json({...input,selectedCandidate:candidate,directRequestKey:requestKey,submissionAttempted:false,uncertainCharge:false,kieResultReady:false,autoRetryCount:0,referenceRetryCount:0,image_input:[],switchReason:null})});
   return {jobId:id,productId};
  },{timeout:30000});
 }

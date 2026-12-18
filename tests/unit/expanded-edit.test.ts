@@ -78,3 +78,34 @@ test("ZenMux两种协议收到实际扩展画布字节，回退保持参考顺�
   }
  }finally{if(previous===undefined)delete process.env.ZENMUX_API_KEY;else process.env.ZENMUX_API_KEY=previous;}
 });
+
+import {presetExtent,dragExtent,positioned,extentIssue,margins,withMargins} from "../../src/lib/expansion-layout";
+
+test("扩图默认居中，九宫格定位与手动边距可精确还原",()=>{
+ const s={width:1000,height:800};
+ const e=presetExtent(s,"原比例",1.5);
+ assert.deepEqual(e,{width:1500,height:1200,offsetX:250,offsetY:200});
+ for(let i=0;i<9;i++){
+  const next=positioned(s,e,i);
+  assert.deepEqual(next,{width:1500,height:1200,offsetX:i%3*250,offsetY:Math.floor(i/3)*200});
+  assert.deepEqual(withMargins(s,margins(s,next)),next);
+ }
+ assert.deepEqual(dragExtent(s,e,"自定义","move",-999,999),{...e,offsetX:0,offsetY:400});
+ assert.deepEqual(dragExtent(s,e,"自定义","nw",-15,50),{width:1515,height:1150,offsetX:265,offsetY:150});
+ assert.match(extentIssue(s,presetExtent(s,"原比例",1)),/扩展/);
+ assert.match(extentIssue(s,{...e,width:16001}),/16000/);
+ assert.match(extentIssue(s,{...e,width:9000,height:9000}),/6400万/);
+});
+
+test("锁定比例拖动八个方向始终包含原图，奇数像素居中误差不超过一像素",()=>{
+ const s={width:601,height:813};
+ for(const ratio of ["1:1","4:3","3:4","4:5","5:4","16:9","9:16"] as const){
+  const e=presetExtent(s,ratio,1.2),[w,h]=ratio.split(":").map(Number),m=margins(s,e);
+  assert.ok(Math.abs(m.left-m.right)<=1&&Math.abs(m.top-m.bottom)<=1);
+  for(const side of ["n","s","w","e","nw","ne","sw","se"])for(const d of [-900,-57,300,1000]){
+   const next=dragExtent(s,e,ratio,side,d,-d);
+   assert.equal(next.width*h,next.height*w);
+   assert.equal(extentIssue(s,next),"");
+  }
+ }
+});

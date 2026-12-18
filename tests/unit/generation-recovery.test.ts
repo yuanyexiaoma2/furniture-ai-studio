@@ -16,7 +16,7 @@ const fake={
   $queryRaw:async()=>[{amount:0}], $queryRawUnsafe:async()=>[],
   $executeRaw:async(query:TemplateStringsArray)=>{if(query.join("").includes('UPDATE "GenerationAttempt"'))for(const a of attempts)if(["pending","running"].includes(a.status))a.status="failed";return 0;},
   generationJob:{
-    findMany:async({where}:{where:{status:string}})=>job.status===where.status?[structuredClone(job)]:[],
+    findMany:async({where}:{where:{status:string}})=>job.status===where.status?[snapshot()]:[],
     findUnique:async()=>snapshot(),findUniqueOrThrow:async()=>snapshot(),
     update:async({data}:{data:Partial<Job>})=>{writes++;Object.assign(job,data);return snapshot();},
     updateMany:async({where,data}:{where:{status?:string;startedAt?:Date};data:Partial<Job>})=>{if(where.status&&where.status!==job.status||where.startedAt&&where.startedAt.getTime()!==job.startedAt.getTime())return {count:0};writes++;Object.assign(job,data);return {count:1};},
@@ -42,6 +42,44 @@ beforeEach(()=>{
   job={id:"job",status:"running",provider:"kie",model:candidate.model,externalTaskId:"old-task",reservedUsd:.03,costUsd:null,input:{chargeSuccessfulAttemptOnly:true,selectedCandidate:candidate,referenceAssetIds:[],prompt:"测试",aspect_ratio:"1:1",resolution:"2K",output_format:"png"},error:null,nextPollAt:null,startedAt:new Date(),createdById:"user",logicalModel:"scene-main",productId:null,resultAssetIds:[]};
   attempts=[{id:"old-attempt",jobId:job.id,status:"pending",provider:"kie",model:candidate.model,externalTaskId:"old-task",costUsd:.03,createdAt:new Date(),costEstimated:true}];writes=0;createdAssets=0;
 });
+test("上游出图后下载失败、重启再遇网络错误和超时均不切换生成",async()=>{
+  process.env.ZENMUX_API_KEY="mock";
+  const {expireOverdueJobs}=await import("../../src/lib/generation-queue");
+  const boss={cancel:async()=>{},send:async()=>assert.fail("不得二次付费")} as unknown as PgBoss;
+  const state=globalThis as typeof globalThis & {kieBoss?:Promise<PgBoss>};
+  state.kieBoss=Promise.resolve(boss);
+  try{
+    const generate=async()=>assert.fail("不得重新提交");
+    await pollGatewayJob(job.id,()=>({isConfigured:()=>true,generate,poll:async(_,onGenerated)=>{
+      await onGenerated!();
+      assert.equal(job.input.kieResultReady,true);
+      throw new ImageResultTransferFailure("kie","模拟下载失败",502);
+    }}));
+    await recoverInterruptedJobs("restarted",boss);
+    await pollGatewayJob(job.id,()=>({isConfigured:()=>true,generate,poll:async()=>{throw new GatewayError("kie","网络故障",503);}}));
+    assert.equal(job.input.kieResultReady,true);
+    assert.equal(job.externalTaskId,"old-task");
+    assert.equal(job.status,"running");
+    // 模拟超时扫描命中该记录，断言不会执行备用入队分支。
+    await expireOverdueJobs();
+    assert.equal(job.externalTaskId,"old-task");
+    assert.equal(job.input.autoRetryCount,undefined);
+  }finally{delete state.kieBoss;}
+});
+
+test("本地转存失败保留原任务，下次查询故障也不触发生图",async()=>{
+  process.env.ZENMUX_API_KEY="mock";
+  const generate=async()=>assert.fail("不得重复生成");
+  await pollGatewayJob(job.id,()=>({isConfigured:()=>true,generate,poll:async()=>({kind:"done",images:[Buffer.from("模拟损坏图片")]})}));
+  assert.match(job.error!,/转存/);
+  assert.equal(job.input.kieResultReady,true);
+  await pollGatewayJob(job.id,()=>({isConfigured:()=>true,generate,poll:async()=>{throw new GatewayError("kie","暂时不可用",503);}}));
+  assert.equal(job.status,"running");
+  assert.equal(job.externalTaskId,"old-task");
+  assert.equal(attempts.length,1);
+  assert.equal(createdAssets,0);
+});
+
 function switchToFallback(){
   attempts[0].status="failed";
   job={...job,provider:"zenmux",model:"google/gemini-nano-banana-2.1",externalTaskId:null,reservedUsd:.06,error:"备用线路运行中",input:{...job.input,autoRetryCount:1}};

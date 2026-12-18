@@ -11,12 +11,12 @@ import {VersionHistory} from "./version-history";
 import {VisualPlanCard} from "./visual-plan-card";
 import type {VisualPlan} from "@/lib/visual-plan-rules";
 import {SHOW_UNCONNECTED_FEATURES} from "@/lib/ui-features";
-import {Suspense,useEffect,useRef,useState} from "react";
+import {Suspense,useCallback,useEffect,useRef,useState} from "react";
 import Link from "next/link";
 import {useSearchParams,useRouter} from "next/navigation";
 import {useDropzone} from "react-dropzone";
 import {toast} from "sonner";
-import {PanelLeftClose,MessageCircle,WandSparkles} from "@/components/icons/concept-icons";
+import {PanelLeftClose,MessageCircle,WandSparkles,LoaderCircle,SlidersHorizontal} from "@/components/icons/concept-icons";
 import {TipButton} from "./app";
 import {Workspace} from "./canvas";
 import {imageActionIntents} from "@/prompts/image-actions";
@@ -32,12 +32,13 @@ import {useStudioAccess} from "./studio-access";
 import {workspaceMessageText} from "@/lib/workspace-messages";
 
 import {ComposerToolbar} from "./model-picker";
+import {clipboardImageFiles} from "./clipboard-images";
 import {Button} from "./ui/button";
 import {Textarea} from "./ui/textarea";
 import {Sheet,SheetContent,SheetHeader,SheetTitle,SheetDescription} from "./ui/sheet";
 import {Popover,PopoverTrigger,PopoverContent} from "./ui/popover";
 import {Command,CommandInput,CommandList,CommandEmpty,CommandGroup,CommandItem} from "./ui/command";
-import {Switch} from "./ui/switch";
+export {RealExport} from "./production-room";
 import {Upload,Shapes,Check,ChevronDown} from "@/components/icons/concept-icons";
 import {IconBadge} from "@/components/icons/icon-badge";
 import {taskCatalog} from "@/design-preview/mock/tasks";
@@ -52,6 +53,8 @@ function RealWorkspaceInner(){
  const live=useLiveStore(),router=useRouter(),params=useSearchParams(),id=params.get("sku")??"",initialized=useRef(false);
  const tool=params.get("tool"),imageId=params.get("image")??"";
  const packEntry=tool==="pack"&&!id;
+ const [uploading,setUploading]=useState(false);
+ const pendingUploads=useRef(0),uploadQueue=useRef(Promise.resolve());
  const [directOpen,setDirectOpen]=useState(tool==="direct"),[settingsIssue,setSettingsIssue]=useState({productId:"",message:""});
  const consumeTool=()=>{const url=new URL(window.location.href);url.searchParams.delete("tool");url.searchParams.delete("image");window.history.replaceState(window.history.state,"",url.pathname+url.search+url.hash);};
  useEffect(()=>{if(tool==="direct")consumeTool();},[tool]);
@@ -63,7 +66,7 @@ function RealWorkspaceInner(){
   if(!id){usePreviewStore.setState({nodes:[]});return release;}
   let active=true,needsInitial=new URLSearchParams(window.location.search).get("init")==="1",sync:ReturnType<typeof startWorkspaceSettings>|undefined;
   async function load(){try{
-   const snapshot=await useLiveStore.getState().load(id);if(!active||!snapshot)return;
+   const snapshot=await useLiveStore.getState().load(id,initialized.current);if(!active||!snapshot)return;
    if(!initialized.current){
     initialized.current=true;
     sync=startWorkspaceSettings(id,snapshot.settings,access.canWrite,message=>{if(active)setSettingsIssue({productId:id,message});},access.userId);
@@ -74,36 +77,65 @@ function RealWorkspaceInner(){
     needsInitial=false;if(!snapshot.agent.cards.length&&!snapshot.settings.initialInspectionAttempted)await useLiveStore.getState().act("inspect",{initial:true});
    }
   }catch(error){if(active)useLiveStore.setState({error:error instanceof Error?error.message:"加载失败"});}}
-  void load();const timer=setInterval(()=>void load(),4000);
-  return()=>{active=false;sync?.stop();release();clearInterval(timer);initialized.current=false;};
+  // 上次请求完成后再计时，慢请求也有机会把结果写入画布。
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  async function poll(){
+   if(!pendingUploads.current)await load();
+   if(active)timer=setTimeout(()=>void poll(),4000);
+  }
+  void poll();
+  return()=>{active=false;sync?.stop();release();clearTimeout(timer);initialized.current=false;};
  },[id,access.ready,access.canWrite,access.userId]);
  async function startPack(){
   const draft=useLiveStore.getState();
   if(!access.canWrite||draft.busy||!hasPackPhoto(draft.files))return;
   const epoch=liveProjectEpoch();
   try{
-   const productId=await draft.create(draft.packPrompt?.trim()||defaultPackPrompt,demoSession);
+   const productId=await draft.create(draft.packPrompt?.trim()||defaultPackPrompt,demoSession,draft.packOptions);
    if(!isLiveProduct("",epoch))return;
-   useLiveStore.setState({packPrompt:null});
+   useLiveStore.setState({packPrompt:null,packOptions:undefined});
    router.replace("/workspace?sku="+productId+(useLiveStore.getState().initializationReady?"&init=1":""));
   }catch{
    // 创建失败由共享状态显示，保留用户的素材和要求以便重试。
   }
  }
- const upload=async(files:File[])=>{if(!access.canWrite)return;const epoch=liveProjectEpoch();try{
-  if(packEntry){
-   const draft=useLiveStore.getState();
-   if(draft.busy)return;
-   draft.addFiles(files);
-   useLiveStore.setState({error:""});
+ // 同一项目内按添加顺序刷新画布和引用，轮询不能覆盖这次刷新。
+ const upload=async(files:File[],pasted=false)=>{
+  if(!access.canWrite||!files.length||useLiveStore.getState().busy)return;
+  const epoch=liveProjectEpoch();
+  const success=()=>{if(pasted)toast.success("已粘贴 "+files.length+" 张图片");};
+  if(!id){
+   try{
+    useLiveStore.getState().addFiles(files);
+    if(packEntry){useLiveStore.setState({error:""});success();return;}
+    const productId=await useLiveStore.getState().create("为这个产品做一套图包");
+    if(isLiveProduct(id,epoch))router.push("/workspace?sku="+productId+(useLiveStore.getState().initializationReady?"&init=1":""));
+   }catch(e){if(isLiveProduct(id,epoch)){if(packEntry)useLiveStore.setState({error:e instanceof Error?e.message:"资料添加失败"});else notify(e);}}
    return;
   }
-  if(!id){useLiveStore.getState().addFiles(files);const productId=await useLiveStore.getState().create("为这个产品做一套图包");if(isLiveProduct(id,epoch))router.push("/workspace?sku="+productId+(useLiveStore.getState().initializationReady?"&init=1":""));return;}
-  const form=new FormData();files.forEach(f=>form.append("files",f));form.append("conversation","true");const response=await studioFetch<{results:{assetId?:string;error?:string}[]}>("/api/products/"+id+"/documents",{method:"POST",body:form});
-  if(!isLiveProduct(id,epoch))return;await useLiveStore.getState().load(id);if(!isLiveProduct(id,epoch))return;
-  for(const result of response.results)if(result.assetId)usePreviewStore.getState().addReference(result.assetId);
-  if(response.results.some(r=>r.error))throw Error("部分文件上传或解析失败，请检查资料列表后重试");
- }catch(e){if(!isLiveProduct(id,epoch))return;if(packEntry)useLiveStore.setState({error:e instanceof Error?e.message:"资料添加失败"});else notify(e);}};
+  pendingUploads.current++;
+  setUploading(true);
+  uploadQueue.current=uploadQueue.current.then(async()=>{
+   if(!isLiveProduct(id,epoch))return;
+   const form=new FormData();
+   files.forEach(f=>form.append("files",f));
+   form.append("conversation","true");
+   const {results}=await studioFetch<{results:{assetId?:string;error?:string}[]}>("/api/products/"+id+"/documents",{method:"POST",body:form});
+   if(!isLiveProduct(id,epoch))return;
+   await useLiveStore.getState().load(id);
+   if(!isLiveProduct(id,epoch))return;
+   const ids=results.flatMap(r=>r.assetId?[r.assetId]:[]);
+   const store=usePreviewStore.getState();
+   for(const assetId of ids)store.addReference(assetId);
+   if(results.some(r=>r.error)||results.length!==files.length||pasted&&ids.length!==files.length)throw Error("部分文件上传或解析失败，请检查资料列表后重试");
+   if(ids.some(assetId=>!usePreviewStore.getState().nodes.some(n=>n.id===assetId)))throw Error("图片已上传，请在画布加载后核对本次引用");
+   success();
+  }).catch(e=>{if(isLiveProduct(id,epoch))notify(e);}).finally(()=>{
+   pendingUploads.current--;
+   if(!pendingUploads.current)setUploading(false);
+  });
+  await uploadQueue.current;
+ };
  async function action(request:ActionRequest){
  const s=useLiveStore.getState().snapshot,epoch=liveProjectEpoch();if(!s||s.product.id!==id||!isLiveProduct(id,epoch))return false;
  if(!access.canWrite)throw Error("当前账号为只读，不能修改或生成图片");
@@ -137,20 +169,21 @@ function RealWorkspaceInner(){
   error:live.error,onStart:()=>void startPack(),
   onRemove:(index:number)=>useLiveStore.setState(draft=>({files:draft.files.filter((_,i)=>i!==index),error:""})),
  }:undefined;
- return <><Workspace key={"canvas:"+id} live packDraft={packDraft} initialTool={tool&&["edit","recolor","expand","cutout"].includes(tool)?{tool,imageId}:undefined} onToolConsumed={consumeTool} onDirectGenerate={()=>setDirectOpen(true)} chat={(onCollapse,onFocusImage)=><RealChat key={id} productId={id} packEntry={packEntry} settingsError={settingsIssue.productId===id?settingsIssue.message:""} onUpload={upload} onCollapse={onCollapse} onFocusImage={onFocusImage}/>} onUpload={upload} onAction={action}/><DirectImageDialog key={"direct:"+id} open={directOpen} productId={id||undefined} onClose={()=>setDirectOpen(false)}/></>;
+ return <><Workspace key={"canvas:"+id} live packDraft={packDraft} initialTool={tool&&["edit","recolor","expand","cutout"].includes(tool)?{tool,imageId}:undefined} onToolConsumed={consumeTool} onDirectGenerate={()=>setDirectOpen(true)} chat={(onCollapse,onFocusImage)=><RealChat key={id} productId={id} uploading={uploading} packEntry={packEntry} settingsError={settingsIssue.productId===id?settingsIssue.message:""} onUpload={upload} onCollapse={onCollapse} onFocusImage={onFocusImage}/>} onUpload={upload} onAction={action}/><DirectImageDialog key={"direct:"+id} open={directOpen} productId={id||undefined} onClose={()=>setDirectOpen(false)}/></>;
 }
 function CategorySelect({label="换一个",disabled=false}:{label?:string;disabled?:boolean}){
  const s=useLiveStore(),[open,setOpen]=useState(false),access=useStudioAccess();return <Popover open={open} onOpenChange={setOpen}><PopoverTrigger asChild><Button disabled={disabled||!access.canWrite} variant="outline"><Shapes size="sm"/>{label}<ChevronDown size="sm"/></Button></PopoverTrigger><PopoverContent className="p-portal r4-category-picker"><Command><CommandInput placeholder="搜索品类…" aria-label="搜索产品品类"/><CommandList><CommandEmpty>没有找到品类</CommandEmpty><CommandGroup>{s.snapshot?.categories.map(c=><CommandItem key={c.id} value={c.name} onSelect={()=>{setOpen(false);void s.act("category",{categoryId:c.id}).catch(notify);}}>{c.name}</CommandItem>)}</CommandGroup></CommandList></Command></PopoverContent></Popover>;
 }
 const setupCards:Record<string,string>={category:"确认产品品类",shooting:"选择拍摄要求",profile:"核对产品档案",pack:"确认套图方案",questions:"回答搭档的问题",mask_request:"选择要修改的区域"};
 type NextStep={title:string;button?:string;action?:()=>void;status?:boolean;view?:"card"|"canvas"};
-function RealChat({productId,settingsError,onUpload,onCollapse,onFocusImage,packEntry}:{productId:string;settingsError:string;onUpload:(files:File[])=>Promise<void>;onCollapse:()=>void;onFocusImage:(id:string)=>void;packEntry:boolean}){
+function RealChat({productId,uploading,settingsError,onUpload,onCollapse,onFocusImage,packEntry}:{productId:string;uploading:boolean;settingsError:string;onUpload:(files:File[],pasted?:boolean)=>Promise<void>;onCollapse:()=>void;onFocusImage:(id:string)=>void;packEntry:boolean}){
  const router=useRouter(),live=useLiveStore(),snapshot=live.snapshot?.product.id===productId?live.snapshot:null,[chatText,setChatText]=useState(""),[stream,setStream]=useState(""),[sending,setSending]=useState(false),body=useRef<HTMLDivElement>(null);
  const text=packEntry?live.packPrompt??defaultPackPrompt:chatText;
- function setText(value:string|((previous:string)=>string)){
+ const setText=useCallback((value:string|((previous:string)=>string))=>{
   if(!packEntry){setChatText(value);return;}
   useLiveStore.setState(draft=>({packPrompt:typeof value==="string"?value:value(draft.packPrompt??defaultPackPrompt)}));
- }
+ },[packEntry]);
+ useEffect(()=>{const receive=(e:Event)=>{const brief=(e as CustomEvent<string>).detail;setText(old=>[old,brief].filter(Boolean).join("\n"));};window.addEventListener("studio-suite",receive);return ()=>window.removeEventListener("studio-suite",receive);},[setText]);
  const nodes=usePreviewStore(s=>s.nodes),selected=usePreviewStore(s=>s.selected),pinned=usePreviewStore(s=>s.references),[events,setEvents]=useState<AgentEvent[]>([]),requestRef=useRef<{signature:string;id:string}|null>(null);
  const [templateId,setTemplateId]=useState(()=>typeof window!=="undefined"?new URLSearchParams(window.location.search).get("template")??undefined:undefined);
  const [savedOpen,setSavedOpen]=useState(!!templateId),access=useStudioAccess(),readOnly=!access.canWrite;
@@ -162,23 +195,32 @@ function RealChat({productId,settingsError,onUpload,onCollapse,onFocusImage,pack
  const currentCount=currentGenerationSlot(slotsForPlan)?.candidateCount??0;
  const batchCount=slotsForPlan.filter(s=>s.method==="ai_scene"&&s.goal.trim()).reduce((n,s)=>n+s.candidateCount,0);
  const tooManyReferences=references.length>6,canvasReady=useCanvasSession(s=>s.hydrated&&s.dataReady);
- const drop=useDropzone({noClick:true,disabled:readOnly||live.busy||sending,onDropAccepted:files=>void onUpload(files)});
- useEffect(()=>{body.current?.scrollTo({top:body.current.scrollHeight,behavior:"smooth"});},[snapshot?.agent.messages.length,snapshot?.agent.cards.length,stream]);
+ const selection=resolveSelection(useModelStore(),demoSession);
+ const planOptions=packEntry?{
+  count:live.packOptions?.count??0,ratio:live.packOptions?.ratio??"auto",
+  onCount:(count:number)=>useLiveStore.setState({packOptions:{...live.packOptions,count:count||undefined}}),
+  onRatio:(ratio:string)=>useLiveStore.setState({packOptions:{...live.packOptions,ratio:ratio==="auto"?undefined:ratio}}),
+ }:{};
+
+ const sendDisabled=readOnly||!selection.agentId||!selection.imageId||!!productId&&!snapshot||(!packEntry&&!text.trim())||live.busy||sending||uploading||tooManyReferences||!!snapshot?.agent.session.running||!!snapshot&&!canvasReady;
+ const drop=useDropzone({noClick:true,noKeyboard:true,disabled:readOnly||live.busy||sending,onDropAccepted:files=>void onUpload(files)});
+ const conversationLength=snapshot?.agent.messages.filter(message=>message.role!=="tool").length;
+ useEffect(()=>{body.current?.scrollTo({top:body.current.scrollHeight,behavior:"smooth"});},[conversationLength,snapshot?.agent.cards.length,stream]);
  async function act(action:string,data?:Record<string,unknown>){if(readOnly)return;try{await live.act(action,data);}catch(e){notify(e);}}
  async function send(){
+ if(sendDisabled)return;
  if(packEntry){onCollapse();return;}
- if(!text.trim()||sending||readOnly||productId&&!snapshot)return;const creationEpoch=liveProjectEpoch();if(!snapshot){try{const id=await live.create(text);if(isLiveProduct(productId,creationEpoch))router.push("/workspace?sku="+id+(useLiveStore.getState().initializationReady?"&init=1":""));}catch(e){notify(e);}return;}
- if(tooManyReferences){notify(Error("一次最多引用6张图片，请减少选择"));return;}
- const epoch=liveProjectEpoch();setSending(true);setEvents([]);let done=false;
+ const creationEpoch=liveProjectEpoch();if(!snapshot){try{const id=await live.create(text);if(isLiveProduct(productId,creationEpoch))router.push("/workspace?sku="+id+(useLiveStore.getState().initializationReady?"&init=1":""));}catch(e){notify(e);}return;}
+ const epoch=liveProjectEpoch();setSending(true);setEvents([]);let done=false,failed=false;
  try{
   await useCanvasSession.getState().flush();
   await flushWorkspaceSettings(snapshot.product.id);if(!isLiveProduct(snapshot.product.id,epoch))return;
   const signature=JSON.stringify([text,selected,references.map(n=>n.id)]);
   if(requestRef.current?.signature!==signature)requestRef.current={signature,id:crypto.randomUUID()};
   const response=await fetch("/api/products/"+snapshot.product.id+"/agent",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text,requestKey:requestRef.current.id,canvas:{selectedIds:selected.slice(0,20),referenceAssetIds:references.map(n=>n.id)}})});
-  if(!response.ok)throw Error((await response.json()).error);setText("");
-  await consumeAgentStream(response.body!,event=>{if(event.type==="delta")setStream(s=>s+(event.text??""));if(event.type==="tool")setEvents(old=>[...old.filter(e=>e.callId!==event.callId),event]);if(event.type==="error")notify(Error(event.text));if(event.type==="done"){done=true;requestRef.current=null;}});
-  if(!done)notify(Error("连接已中断，已执行记录保留，请先刷新进度；重复消息不会重新收费提交"));
+  if(!response.ok)throw Error((await response.json()).error);
+  await consumeAgentStream(response.body!,event=>{if(event.type==="delta")setStream(s=>s+(event.text??""));if(event.type==="tool")setEvents(old=>[...old.filter(e=>e.callId!==event.callId),event]);if(event.type==="error"){failed=true;notify(Error(event.text));}if(event.type==="done"){done=true;requestRef.current=null;if(!failed)setText(current=>current===text?"":current);}});
+  if(!done&&!failed)notify(Error("连接已中断，已执行记录保留，请先刷新进度；重复消息不会重新收费提交"));
  }catch(e){notify(e);}finally{await live.load(snapshot.product.id).catch(notify);setSending(false);setStream("");}
  }
 
@@ -196,43 +238,87 @@ function RealChat({productId,settingsError,onUpload,onCollapse,onFocusImage,pack
  const busy=live.busy||sending||!!snapshot?.agent.session.running;
  const jump=(id:string)=>{
   const target=document.getElementById(id);
-  target?.scrollIntoView({block:"center"});
+  setPanel(null);
+  const review=target?.querySelector<HTMLDetailsElement>(".ws-review");
+  if(review)review.open=true;
+  target?.scrollIntoView({block:"start"});
   target?.focus({preventScroll:true});
  };
  let next:NextStep|undefined;
  if(snapshot){
-  if(busy)next={title:"正在处理…",status:true};
+  if(busy)next={title:sending||snapshot.agent.session.running?"搭档正在处理…":"正在处理…",status:true};
   else if(setup)next={title:setupCards[setup.kind],button:"查看并继续",view:"card",action:()=>jump("workspace-card-"+setup.id)};
   else if(live.generationChoiceRequired)next={title:"选择本次生成范围",button:"查看选项",view:"card",action:()=>jump("workspace-generation-choice")};
+  else if(workingJobs.length)next={title:workingJobs.length+" 张图片正在处理",status:true};
   else if(initialPackReady&&batchCount>0&&!generatingPack&&!failed)next={title:snapshot.agent.session.mode==="manual"?"选择整套或单个图位":batchCount+" 张候选图待生成",button:"生成候选",action:()=>void act("generate")};
   else if(snapshot.agent.session.confirmedProfileId&&!confirmed)next={title:"按实拍和卖点安排画面",button:"规划图包",action:()=>void act("plan")};
   else if(snapshot.settings.categoryConfirmed&&!snapshot.agent.session.confirmedProfileId)next={title:"核对产品结构、材质和颜色",button:"核对产品档案",action:()=>void act("profile")};
-  else if(workingJobs.length)next={title:workingJobs.length+" 张图片正在处理",status:true};
-  else if(latestOutput)next={title:failed?"可查看已生成的图片":"图片已就绪",button:"去画布选图",view:"canvas",action:()=>onFocusImage(latestOutput.assets[0].id)};
-  else if(failed)next={title:"有图片未生成成功",button:"查看失败任务",view:"canvas",action:()=>onFocusImage("job-"+failed.id)};
+  else if(latestOutput)next={title:failed?"已部分完成":"图片已就绪",button:"去画布选图",view:"canvas",action:()=>onFocusImage(latestOutput.assets[0].id)};
+  else if(failed)next={title:"生成未完成",button:"查看失败任务",view:"canvas",action:()=>onFocusImage("job-"+failed.id)};
   else if(!snapshot.agent.cards.length)next=hasProductImages
    ?{title:"从产品实拍开始",button:"识别实拍与产品资料",action:()=>void act("inspect")}
    :{title:"先放入产品实拍",button:"添加产品实拍",action:drop.open};
  }
- return <aside className="p-chat l-chat">{savedOpen&&<SavedReferences initialId={templateId} onClose={()=>{setSavedOpen(false);setTemplateId(undefined);}}/>}<div className="p-chat-header"><div className="p-chat-heading"><span className="p-agent-avatar"><MessageCircle size="md"/></span><div><h2>{packEntry?"套图要求":"创作搭档"}</h2>{!packEntry&&<span className="p-chat-subtitle">讨论方向，选图后继续调整</span>}</div></div><TipButton label="收起对话" onClick={onCollapse}><PanelLeftClose size="md"/></TipButton></div>{!packEntry&&<div className="p-chat-session-cost">本次创作 <span>$ {total.toFixed(2)}{snapshot?.agent.costs.estimated?" · 估":""}</span></div>}{next&&<section className="ws-next-step" aria-label="当前步骤">
-  <div className="ws-step-title" role={next.status?"status":undefined}><span>下一步</span><strong>{next.title}</strong></div>
-  {next.button&&<Button size="sm" disabled={(!next.view&&readOnly)||(next.view==="canvas"&&!canvasReady)} onClick={next.action}>{next.button}</Button>}
- </section>}<div className="p-chat-body" ref={body}>
+ const [panel,setPanel]=useState<"progress"|"advanced"|null>(null);
+ const progressOpen=panel==="progress",advanced=panel==="advanced";
+ const submittedJobs=jobs.filter(j=>j.provider!=="local");
+ const doneCount=submittedJobs.filter(j=>j.status==="success").length;
+ const failedCount=submittedJobs.filter(j=>j.status==="failed").length;
+ const hasProgress=!!snapshot&&(!!next||!!submittedJobs.length||!!snapshot.agent.tools.length||!!snapshot.searches.length||!!total);
+ const stepTitle=next?.title??"创作记录";
+ const showCounts=workingJobs.length>0&&!busy&&submittedJobs.length>0;
+ return <aside className="p-chat l-chat">
+ {savedOpen&&<SavedReferences initialId={templateId} onClose={()=>{setSavedOpen(false);setTemplateId(undefined);}}/>}
+ <div className="p-chat-header">
+  <div className="p-chat-heading"><span className="p-agent-avatar"><MessageCircle size="md"/></span><h2>{packEntry?"套图要求":"创作搭档"}</h2></div>
+  <TipButton label="收起对话" onClick={onCollapse}><PanelLeftClose size="md"/></TipButton>
+ </div>
+ {snapshot&&hasProgress&&<>
+  <section className="ws-next-step" aria-label="当前步骤">
+   <button type="button" className="ws-disclosure ws-progress-toggle" title={progressOpen?"收起创作进度":"展开创作进度"} aria-expanded={progressOpen} aria-controls="ws-progress-panel" onClick={()=>setPanel(progressOpen?null:"progress")}>
+    {next?.status&&<LoaderCircle size="sm" className="animate-spin"/>}
+    <span role="status">{stepTitle}{showCounts&&<small> · 已完成 {doneCount}/{submittedJobs.length}</small>}{failedCount>0&&<small className="ws-failures"> · {failedCount} 张失败</small>}</span>
+    <ChevronDown size="sm"/><span className="sr-only">创作进度</span>
+   </button>
+   {next?.button&&<Button variant="ghost" size="sm" disabled={(!next.view&&readOnly)||(next.view==="canvas"&&!canvasReady)} onClick={next.action}>{next.button}</Button>}
+  </section>
+  <div className="ws-progress-panel" id="ws-progress-panel" hidden={!progressOpen}>
+   {progressOpen&&<WorkspaceProgress snapshot={snapshot} events={events}/>}
+   {snapshot.settings.categoryConfirmed&&<ShootingNotice/>}
+   {snapshot.searches.map(s=><details key={s.id} className="p-subtle"><summary>查了 {s.resultCount} 个网页</summary>{(s.sources as {url:string;title:string}[]).map(r=><a key={r.url} href={r.url} target="_blank" rel="noopener noreferrer">{r.title}</a>)}</details>)}
+   <div className="p-chat-session-cost">本次创作 <span>$ {total.toFixed(2)}{snapshot.agent.costs.estimated?" · 估":""}</span></div>
+  </div>
+ </>}
+ <div className="p-chat-body" ref={body}>
+ {packEntry&&<div className="l-shooting-card ws-pack-guide"><h3>如何开始做套图</h3>{(live.packOptions?.count||live.packOptions?.ratio)&&<p>本次要求 · {[live.packOptions.count&&live.packOptions.count+" 张",live.packOptions.ratio].filter(Boolean).join(" · ")}（可在精细操作中调整）</p>}<p>1. 在下方补充风格、目标平台或重点卖点（已预填默认要求，可直接修改）。</p><p>2. 在右侧画布添加 1–3 张产品实拍（支持拖拽或 Ctrl+V 粘贴），点击「开始做套图」。</p><p>3. 搭档会先识别产品并出套图方案，确认后再生成整套图片。</p></div>}
  {!snapshot&&!packEntry&&<div className="w-task-entries">{taskCatalog.filter(t=>SHOW_UNCONNECTED_FEATURES||["pack","edit"].includes(t.id)).map(t=><button key={t.id} className="w-task-entry" disabled={readOnly||!!productId||live.busy} onClick={()=>{if(["variants","translate","check"].includes(t.id)){toast.info("即将开放");return;}setText(t.id==="pack"?"为产品做一套图包":"帮我修改一张图片");drop.open();}}><IconBadge concept={t.concept}/><span><strong>{t.title}</strong><small>{["variants","translate","check"].includes(t.id)?"即将开放":t.description}</small></span></button>)}</div>}
  {snapshot?.agent.messages.filter(m=>m.role!=="tool"&&typeof (m.content as {text?:string}).text==="string").map(m=>{const text=workspaceMessageText(m.role,String((m.content as {text?:string}).text??""));if(!text||m.role==="system"&&/[{}]|美工确认|美工在看板/.test(text))return null;return <div key={m.id} className={m.role==="user"?"p-chat-bubble":"p-agent-message"}><p>{text.replace(/KIE|ZenMux/gi,"模型服务")}</p>{Array.isArray((m.content as {referenceAssetIds?:string[]}).referenceAssetIds)&&<div className="t11-message-references" aria-label="这条消息引用的图片">{((m.content as {referenceAssetIds:string[]}).referenceAssetIds).map(id=><img key={id} src={"/api/assets/"+id} alt="历史引用图片"/>)}</div>}</div>;})}
-
- {snapshot&&<WorkspaceProgress snapshot={snapshot} events={events}/>}
- {pending.map(card=><div key={card.id} id={"workspace-card-"+card.id} tabIndex={-1}><RealCard card={card} act={act} readOnly={readOnly}/></div>)}
- {snapshot?.settings.categoryConfirmed&&<ShootingNotice/>}
-
-
- {confirmed&&!live.generationChoiceRequired&&!generatingPack&&batchCount>0&&next?.button!=="生成候选"&&<Button size="sm" variant="outline" disabled={busy||readOnly} onClick={()=>void act("generate")}><WandSparkles size="sm"/>再生成候选 · {batchCount} 张</Button>}{live.generationChoiceRequired&&<div id="workspace-generation-choice" tabIndex={-1} className="l-shooting-card ws-generation-choices"><p>当前是逐张模式</p><div className="ws-generation-action"><Button className="ws-generate-button" disabled={live.busy||readOnly} onClick={()=>void act("generate",{scope:"batch"})}><WandSparkles size="sm"/>切回整套</Button><div className="ws-generation-meta"><span>{batchCount} 张候选</span></div></div><div className="ws-generation-action"><Button className="ws-generate-button" variant="outline" disabled={live.busy||readOnly||currentCount===0} onClick={()=>void act("generate",{scope:"current"})}>只生成当前图位</Button><div className="ws-generation-meta"><span>{currentCount} 张候选</span></div></div></div>}
+ {pending.map(card=><div key={card.id} id={"workspace-card-"+card.id} tabIndex={-1}><ReviewCard card={card}><RealCard card={card} act={act} readOnly={readOnly}/></ReviewCard></div>)}
+ {live.generationChoiceRequired&&<div id="workspace-generation-choice" tabIndex={-1} className="l-shooting-card ws-generation-choices"><p>当前是逐张模式</p><div className="ws-generation-action"><Button className="ws-generate-button" disabled={live.busy||readOnly} onClick={()=>void act("generate",{scope:"batch"})}><WandSparkles size="sm"/>切回整套</Button><div className="ws-generation-meta"><span>{batchCount} 张候选</span></div></div><div className="ws-generation-action"><Button className="ws-generate-button" variant="outline" disabled={live.busy||readOnly||currentCount===0} onClick={()=>void act("generate",{scope:"current"})}>只生成当前图位</Button><div className="ws-generation-meta"><span>{currentCount} 张候选</span></div></div></div>}
+ {stream&&<div className="p-agent-message"><p>{stream}</p></div>}{!snapshot&&(live.busy||sending)&&<div className="p-subtle" role="status">正在处理，请稍候…</div>}{live.error&&<div role="alert" className="l-shooting-card ws-chat-error"><strong>处理遇到中断</strong><p>{live.error.replace(/KIE|ZenMux/gi,"模型服务")}</p><div className="ws-chat-error-actions"><Button size="sm" variant="outline" onClick={()=>{if(snapshot)void live.load(snapshot.product.id).catch(notify);}}>刷新进度</Button></div></div>}
+ </div><div {...drop.getRootProps()} aria-disabled={undefined} className="p-chat-input" data-advanced={advanced} onPaste={e=>{const files=clipboardImageFiles(e.clipboardData);if(files.length){e.preventDefault();if(!readOnly&&!live.busy&&!sending)void onUpload(files,true);}}}>{uploading&&<p className="p-subtle" role="status">正在上传资料，完成后即可发送</p>}{readOnly&&<p className="p-subtle">只读浏览 · 可以查看图片与历史记录</p>}{settingsError&&<div role="alert"><p>{settingsError}</p><Button size="sm" variant="ghost" onClick={()=>void flushWorkspaceSettings(productId).catch(notify)}>重试保存设置</Button></div>}<button type="button" className="ws-disclosure ws-advanced-toggle" aria-controls="ws-advanced-panel" aria-expanded={advanced} onClick={()=>setPanel(advanced?null:"advanced")}><SlidersHorizontal size="sm"/>精细操作<ChevronDown size="sm"/></button>
+ <div id="ws-advanced-panel" hidden={!advanced}>
+ <div className="ws-task-shortcuts"><Button size="sm" variant="ghost" disabled={live.busy||sending||readOnly} onClick={()=>{setText(t=>[t,"请把我提供的参考分别适配成本产品场景，借鉴场景、道具、摆放和氛围；产品以实拍为准。"].filter(Boolean).join("\n"));setPanel(null);composer.current?.focus();}}>按参考图想场景</Button><Button size="sm" variant="ghost" disabled={live.busy||sending||readOnly} onClick={()=>{setText(t=>[t,"请根据本产品实拍与卖点想几个可落地的场景。分别说清空间、道具放在哪里、机位和光线。先给建议，等我选定后再生成图片。"].filter(Boolean).join("\n"));setPanel(null);composer.current?.focus();}}>请搭档想场景</Button><Button size="sm" variant="ghost" disabled={!snapshot||!canvasReady} onClick={()=>{setPanel(null);setSavedOpen(true);}}>模板库</Button></div>
+ {confirmed&&!live.generationChoiceRequired&&!generatingPack&&batchCount>0&&next?.button!=="生成候选"&&<Button size="sm" variant="outline" disabled={busy||readOnly} onClick={()=>{setPanel(null);void act("generate");}}><WandSparkles size="sm"/>再生成候选 · {batchCount} 张</Button>}
  <VersionHistory/>
- {snapshot?.searches.map(s=><details key={s.id} className="p-subtle"><summary>查了 {s.resultCount} 个网页</summary>{(s.sources as {url:string;title:string}[]).map(r=><a key={r.url} href={r.url} target="_blank" rel="noopener noreferrer">{r.title}</a>)}</details>)}
- {stream&&<div className="p-agent-message"><p>{stream}</p></div>}{(live.busy||sending)&&<div className="p-subtle" role="status">正在处理，请稍候…</div>}{live.error&&<div role="alert" className="l-shooting-card"><p>{live.error.replace(/KIE|ZenMux/gi,"模型服务")}</p><Button variant="outline" onClick={()=>{if(snapshot)void live.load(snapshot.product.id).catch(notify);}}>刷新进度</Button></div>}
- </div><div {...drop.getRootProps()} className="p-chat-input">{readOnly&&<p className="p-subtle">只读浏览 · 可以查看图片与历史记录</p>}{settingsError&&<div role="alert"><p>{settingsError}</p><Button size="sm" variant="ghost" onClick={()=>void flushWorkspaceSettings(productId).catch(notify)}>重试保存设置</Button></div>}<div className="ws-task-shortcuts"><Button size="sm" variant="ghost" disabled={live.busy||sending||readOnly} onClick={()=>{setText(t=>[t,"请把我提供的参考分别适配成本产品场景，借鉴场景、道具、摆放和氛围；产品以实拍为准。"].filter(Boolean).join("\n"));composer.current?.focus();}}>按参考图想场景</Button><Button size="sm" variant="ghost" disabled={live.busy||sending||readOnly} onClick={()=>{setText(t=>[t,"请根据本产品实拍与卖点想几个可落地的场景。分别说清空间、道具放在哪里、机位和光线。先给建议，等我选定后再生成图片。"].filter(Boolean).join("\n"));composer.current?.focus();}}>请搭档想场景</Button><Button size="sm" variant="ghost" disabled={!snapshot||!canvasReady} onClick={()=>setSavedOpen(true)}>模板库</Button></div>{references.length>0&&<div className="t11-references" aria-label="本次引用图片"><span>本次引用 {references.length} 张</span>{references.map(n=><button key={n.id} type="button" className="t11-reference" aria-label={"取消引用 "+n.data.label} title={(selected.includes(n.id)?"当前选中，随本次消息发送":"已固定引用，取消后不再发送")+" · "+n.data.slot+" · "+n.data.label} onClick={()=>{const store=usePreviewStore.getState();usePreviewStore.setState({references:store.references.filter(id=>id!==n.id)});store.select(store.selected.filter(id=>id!==n.id));}}><img src={n.data.image} alt={n.data.label}/><span>{selected.includes(n.id)?"选中 · ":"引用 · "}{n.data.label}</span><span aria-hidden="true">×</span></button>)}</div>}{tooManyReferences&&<p role="alert">一次最多引用6张图片，请减少选择。</p>}<input {...drop.getInputProps()} aria-label="工作台上传实拍"/><Textarea disabled={readOnly} ref={composer} className="shadow-none focus-visible:ring-0 focus-visible:outline-none border-0" rows={3} aria-label="工作台创作要求" placeholder={references.length?"说明这些图片各自的用途，或说清改哪里、保留什么…":"描述想要的场景，或选中图片后说说怎么改…"} value={text} onChange={e=>setText(e.target.value)}/><ComposerToolbar scope={demoSession} count={1} onAdd={drop.open} onSend={()=>void send()} sendLabel={packEntry?"去画布":undefined} disabled={readOnly||!!productId&&!snapshot||(!packEntry&&!text.trim())||live.busy||sending||tooManyReferences||!!snapshot?.agent.session.running||!!snapshot&&!canvasReady} showPrices={false} readOnly={readOnly} settingsDisabled={live.busy||sending}/></div></aside>;
+ </div>{references.length>0&&<div className="t11-references" aria-label="本次引用图片"><span>本次引用 {references.length} 张</span>{references.map(n=><button key={n.id} type="button" className="t11-reference" aria-label={"取消引用 "+n.data.label} title={(selected.includes(n.id)?"当前选中，随本次消息发送":"已固定引用，取消后不再发送")+" · "+n.data.slot+" · "+n.data.label} onClick={()=>{const store=usePreviewStore.getState();usePreviewStore.setState({references:store.references.filter(id=>id!==n.id)});store.select(store.selected.filter(id=>id!==n.id));}}><img src={n.data.image} alt={n.data.label}/><span>{selected.includes(n.id)?"选中 · ":"引用 · "}{n.data.label}</span><span aria-hidden="true">×</span></button>)}</div>}{tooManyReferences&&<p role="alert">一次最多引用6张图片，请减少选择。</p>}<input {...drop.getInputProps()} disabled={readOnly||live.busy||sending} aria-label="工作台上传实拍"/><Textarea disabled={readOnly} ref={composer} className="shadow-none focus-visible:ring-0 focus-visible:outline-none border-0" rows={3} aria-label="工作台创作要求" placeholder={references.length?"告诉搭档想改哪里、保留什么…（Enter 发送，Ctrl+V 可粘贴图片）":"直接说想要的效果，细节交给搭档…（Enter 发送，Ctrl+V 可粘贴图片）"} value={text} onChange={e=>setText(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send();}}}/><ComposerToolbar scope={demoSession} count={1} {...planOptions} onAdd={drop.open} onSend={()=>void send()} sendLabel={packEntry?"去画布":undefined} disabled={sendDisabled} showPrices={false} readOnly={readOnly} settingsDisabled={live.busy||sending}/></div></aside>;
 }
 type Card=NonNullable<ReturnType<typeof useLiveStore.getState>["snapshot"]>["agent"]["cards"][number];
+function ReviewCard({card,children}:{card:Card;children:React.ReactNode}){
+ const data=card.data as {profile?:Profile;visualPlan?:VisualPlan};
+ const profile=data.profile,plan=data.visualPlan;
+ if(!profile&&!plan&&card.kind!=="library_case")return children;
+ const conflicts=profile&&Object.values(profile).some(f=>f.conflicts.length);
+ const title=profile?"核对产品档案":plan?"查看套图方案 · "+plan.slots.length+" 个图位":"查看入库内容";
+ const summary=profile?[profile.category.value,profile.colorsAndTextures.value,profile.dimensions.value].filter(Boolean).join(" · "):plan?.slots.map(slot=>slot.name).join("、");
+ return <details className="ws-review">
+  <summary><strong>{title}</strong><ChevronDown size="sm"/>{summary&&<span>{summary}</span>}
+   {conflicts&&<span className="ws-failures">产品资料有冲突，请展开核实</span>}
+  </summary>
+  {children}
+ </details>;
+}
+
 function RealCard({card,act,readOnly}:{card:Card;readOnly:boolean;act:(action:string,data?:Record<string,unknown>)=>Promise<void>}){
  const live=useLiveStore(),s=live.snapshot!,d=card.data as Record<string,unknown>,busy=live.busy||readOnly;
  if(card.kind==="category")return <div className="r4-category-confirm l-shooting-card"><span className="l-card-eyebrow"><IconBadge concept="product"/>确认产品</span><h3>{d.name?"看起来是"+String(d.name)+"，对吗？":"还没看出产品品类，可以确认一下吗？"}</h3><div>{!!d.categoryId&&<Button disabled={busy} onClick={()=>void act("category",{categoryId:d.categoryId})}>是</Button>}<CategorySelect disabled={busy}/></div></div>;
@@ -257,20 +343,26 @@ export function RealProductCard({open,onOpenChange}:{open:boolean;onOpenChange:(
  const access=useStudioAccess(),live=useLiveStore(),s=live.snapshot;
  return <Sheet open={open} onOpenChange={onOpenChange}><SheetContent className="p-portal p-product-sheet"><SheetHeader className="p-product-header"><SheetTitle>{s?.product.name??"产品卡 · 未建档"}</SheetTitle><SheetDescription>{s?"实拍和已确认特征会用于每次生成与修改":"上传产品实拍后开始建档"}</SheetDescription>{s&&<div className="t10-product-heading"><Button variant="outline" asChild><Link href={"/products/"+s.product.id}>产品资料</Link></Button><CategorySelect label={s.product.category}/><span>{s.settings.shootingMode==="strict"?"严格":"快速"}</span>{s.settings.shootingMode!=="strict"&&<Button variant="ghost" disabled={!access.canWrite||live.busy} onClick={()=>void live.act("shooting",{mode:"strict"}).catch(notify)}>升级为严格</Button>}</div>}</SheetHeader><div className="p-product-content">{s&&<><p>理解度 {s.agent.understanding.percent}% · {s.product.assets.length} 张实拍</p><div className="p-assets-grid">{s.product.assets.map(p=><img key={p.id} src={"/api/assets/"+p.id} alt={"产品实拍 · "+(shotLabels[s.settings.photoAngles?.[p.id] as ShotAngle]??"角度待确认")}/>)}</div><ShootingNotice/><ProfileForm busy={live.busy||!access.canWrite} key={s.agent.session.draftRevision} profile={s.agent.profile} onSave={async profile=>{await live.act("profile");const card=useLiveStore.getState().snapshot?.agent.cards.find(c=>c.kind==="profile"&&c.status==="pending");if(card)await live.act("approve",{cardId:card.id,changes:{profile}});}}/></>}</div></SheetContent></Sheet>;
 }
-export function RealExport({open,onOpenChange}:{open:boolean;onOpenChange:(v:boolean)=>void}){
- const s=useLiveStore(state=>state.snapshot),[resolution,setResolution]=useState<"2K"|"4K">("2K"),[busy,setBusy]=useState(false),[partial,setPartial]=useState(false),missing=s?.pack.slots.filter(slot=>!slot.finalAssetId)??[];
- async function download(){if(!s)return;setBusy(true);try{const r=await fetch("/api/products/"+s.product.id+"/pack/export?partial="+(partial?"1":"0")+"&resolution="+resolution);if(!r.ok)throw Error((await r.json()).error);const blob=await r.blob(),url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download=s.product.sku+"_finals.zip";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);onOpenChange(false);}catch(e){notify(e);}finally{setBusy(false);}}
- return <Sheet open={open} onOpenChange={onOpenChange}><SheetContent className="p-portal"><SheetHeader><SheetTitle>导出图包</SheetTitle><SheetDescription>按图位命名，将已挑选的终稿打包为 ZIP。</SheetDescription></SheetHeader><div className="p-product-content"><p>{s?.product.sku??"尚未创建SKU"} · {s?.pack.slots.filter(slot=>slot.finalAssetId).length??0} 张终稿</p><div className="t10-product-heading">{(["2K","4K"] as const).map(r=><Button key={r} variant={resolution===r?"default":"outline"} onClick={()=>setResolution(r)}>{r}</Button>)}</div><p className="p-subtle">导出按长边等比缩放；4K不会增加原图的真实细节。</p>{missing.length>0&&<label><Switch checked={partial} onCheckedChange={setPartial}/>仅导出已有终稿（还有 {missing.length} 个图位未完成）</label>}<Button disabled={busy||!s?.pack.slots.some(slot=>slot.finalAssetId)||missing.length>0&&!partial} onClick={()=>void download()}>{busy?"正在打包…":"下载 ZIP"}</Button>{SHOW_UNCONNECTED_FEATURES&&<p className="p-subtle">导出前检查 · 即将开放</p>}</div></SheetContent></Sheet>;
-}
 export function RealSkuGallery(){
- const [rows,setRows]=useState<GalleryProduct[]>([]),[error,setError]=useState("");
+ const [rows,setRows]=useState<GalleryProduct[]>([]),[error,setError]=useState(""),[query,setQuery]=useState(""),[filter,setFilter]=useState<"all"|"active"|"final">("all"),[sort,setSort]=useState<"recent"|"name">("recent"),[now]=useState(()=>Date.now());
  useEffect(()=>{studioFetch<typeof rows>("/api/studio").then(setRows).catch(e=>setError(e.message));},[]);
- return <main className="p-gallery"><div className="p-gallery-header"><h1>全部 SKU</h1><Button asChild><Link href="/">新建创作</Link></Button></div>{error&&<p role="alert">{error}</p>}<div className="p-sku-grid">{rows.map(s=><article className="p-sku-card" key={s.id}><GalleryCover product={s}/><div className="p-sku-card-heading"><strong>{s.name}</strong>{s.canDelete&&<SkuDeleteButton product={s} onDeleted={()=>setRows(current=>current.filter(row=>row.id!==s.id))} onRestored={async()=>{setRows(await studioFetch<GalleryProduct[]>("/api/studio"));}}/>}</div><p>{s.sku} · {s.category}</p></article>)}</div></main>;
+ const formatTime=(iso?:string)=>{if(!iso)return "";const d=new Date(iso);if(Number.isNaN(d.getTime()))return "";const diff=now-d.getTime();if(diff<60*60*1000)return Math.max(1,Math.floor(diff/60000))+" 分钟前";if(diff<24*60*60*1000)return Math.floor(diff/3600000)+" 小时前";return (d.getMonth()+1)+"/"+d.getDate();};
+ const normalized=query.trim().toLowerCase();
+ const visible=rows.filter(s=>{
+  const slots=s.imagePacks?.[0]?.slots??[],finals=slots.filter(v=>v.finalAssetId).length;
+  if(filter==="final"&&!(slots.length>0&&finals===slots.length))return false;
+  if(filter==="active"&&slots.length>0&&finals===slots.length)return false;
+  if(!normalized)return true;
+  return `${s.name} ${s.sku} ${s.category}`.toLowerCase().includes(normalized);
+ }).sort((a,b)=>sort==="name"?a.name.localeCompare(b.name,"zh-CN"):String(b.updatedAt??"").localeCompare(String(a.updatedAt??"")));
+ return <main className="p-gallery"><div className="p-gallery-header"><h1>全部 SKU</h1><Button asChild><Link href="/">新建创作</Link></Button></div>
+ <div className="p-gallery-toolbar"><div className="p-filter-group" role="group" aria-label="项目状态筛选">{([["all","全部"],["active","进行中"],["final","已定稿"]] as const).map(([key,label])=><Button key={key} variant="ghost" className={filter===key?"active":""} onClick={()=>setFilter(key)}>{label}</Button>)}</div><div className="p-gallery-tools"><input className="p-sku-search" aria-label="搜索 SKU" placeholder="搜索名称、SKU 或品类…" value={query} onChange={e=>setQuery(e.target.value)}/><select className="p-sku-sort" aria-label="SKU 排序" value={sort} onChange={e=>setSort(e.target.value as "recent"|"name")}><option value="recent">最近更新</option><option value="name">名称排序</option></select></div></div>
+ {error&&<p role="alert">{error}</p>}<div className="p-sku-grid">{visible.map(s=>{const slots=s.imagePacks?.[0]?.slots??[],finals=slots.filter(v=>v.finalAssetId).length,isDirect=s.sku.startsWith("DIRECT-"),statusText=slots.length?finals===slots.length?`已定稿 ${finals}/${slots.length}`:`定稿 ${finals}/${slots.length}`:isDirect?"独立工具":"待策划",time=formatTime(s.updatedAt);return <article className="p-sku-card" key={s.id}><GalleryCover product={s} status={statusText} done={slots.length>0&&finals===slots.length}/><div className="p-sku-card-heading"><strong title={s.name}>{s.name}</strong>{s.canDelete&&<SkuDeleteButton product={s} onDeleted={()=>setRows(current=>current.filter(row=>row.id!==s.id))} onRestored={async()=>{setRows(await studioFetch<GalleryProduct[]>("/api/studio"));}}/>}</div><p>{isDirect?"独立工具创作":s.sku} · {s.category}{time?" · "+time:""}</p></article>;})}</div>{!visible.length&&!error&&<p className="p-muted">{rows.length?"没有匹配的项目，试试切换筛选或搜索词。":"还没有项目，点击右上角「新建创作」开始。"}</p>}</main>;
 }
-type GalleryProduct={id:string;name:string;sku:string;category:string;canDelete?:boolean;assets:{id:string}[];imagePacks?:{slots:{slotType?:string;finalAssetId:string|null}[]}[]};
-function GalleryCover({product}:{product:GalleryProduct}){
+type GalleryProduct={id:string;coverId?:string;name:string;sku:string;category:string;updatedAt?:string;canDelete?:boolean;assets:{id:string}[];imagePacks?:{slots:{slotType?:string;finalAssetId:string|null}[]}[]};
+function GalleryCover({product,status,done}:{product:GalleryProduct;status?:string;done?:boolean}){
  const [white,setWhite]=useState(false),slots=product.imagePacks?.[0]?.slots??[];
- // 优先使用美工已选的主图，不从细节拼贴猜测或裁剪产品；没有已选主图时使用排序后的首张实拍。
- const main=slots.find(s=>s.slotType==="main"),id=main?.finalAssetId??product.assets[0]?.id;
- return <Link className={"p-sku-cover"+(white?" is-white":"")} href={"/workspace?sku="+product.id}>{id?<img src={"/api/assets/"+id} alt={product.name} onLoad={e=>{try{const canvas=document.createElement("canvas");canvas.width=canvas.height=16;const ctx=canvas.getContext("2d")!;ctx.drawImage(e.currentTarget,0,0,16,16);const p=ctx.getImageData(0,0,16,16).data;let light=0,total=0;for(let y=0;y<16;y++)for(let x=0;x<16;x++){if(!((x<2||x>=14)&&(y<2||y>=14)))continue;const i=(y*16+x)*4;total++;if(p[i+3]<20||p[i]>240&&p[i+1]>240&&p[i+2]>240)light++;}setWhite(light/total>.9);}catch{setWhite(false);}}}/>:<Upload size="md"/>}</Link>;
+ // 优先使用美工已选的主图，不从细节拼贴猜测或裁剪产品；没有已选主图时使用已定稿图或首张实拍。
+ const main=slots.find(s=>s.slotType==="main"),id=product.coverId??main?.finalAssetId??slots.find(s=>s.finalAssetId)?.finalAssetId??product.assets?.[0]?.id;
+ return <Link className={"p-sku-cover"+(white?" is-white":"")} href={"/workspace?sku="+product.id}>{id?<img src={"/api/assets/"+id} alt={product.name} onLoad={e=>{try{const canvas=document.createElement("canvas");canvas.width=canvas.height=16;const ctx=canvas.getContext("2d")!;ctx.drawImage(e.currentTarget,0,0,16,16);const p=ctx.getImageData(0,0,16,16).data;let light=0,total=0;for(let y=0;y<16;y++)for(let x=0;x<16;x++){if(!((x<2||x>=14)&&(y<2||y>=14)))continue;const i=(y*16+x)*4;total++;if(p[i+3]<20||p[i]>240&&p[i+1]>240&&p[i+2]>240)light++;}setWhite(light/total>.9);}catch{setWhite(false);}}}/>:<Upload size="md"/>}{status&&<span className="p-corner-label"><i className={`p-dot ${done?"p-dot-success":"p-dot-warning"}`}/>{status}</span>}</Link>;
 }

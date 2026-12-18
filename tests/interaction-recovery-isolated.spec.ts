@@ -1,7 +1,7 @@
 import {test,expect,type Page,type Request} from "@playwright/test";
 import {build} from "esbuild";
 import {createServer,type Server} from "node:http";
-import {readFileSync,readdirSync} from "node:fs";
+import {creativeStyles} from "./fixtures/creative-styles";
 import {mkdir,writeFile} from "node:fs/promises";
 import {resolve} from "node:path";
 import sharp from "sharp";
@@ -13,7 +13,7 @@ test.beforeAll(async()=>{
  b.onResolve({filter:/^next\/(navigation|link|dynamic)$/},args=>({path:args.path,namespace:"test-next"}));
  b.onLoad({filter:/.*/,namespace:"test-next"},args=>({resolveDir:process.cwd(),loader:"tsx",contents:args.path.endsWith("navigation")?`import {useMemo} from 'react';const router={push:(url)=>{location.href=url},replace:(url)=>{location.href=url},refresh:()=>{}};export const useRouter=()=>router;export const useSearchParams=()=>useMemo(()=>new URLSearchParams(location.search),[]);export const usePathname=()=>location.pathname;`:args.path.endsWith("link")?`import React from 'react';export default function Link({children,...props}){return <a {...props}>{children}</a>}`:`import React,{lazy,Suspense} from 'react';export default function dynamic(load){const C=lazy(load);return props=><Suspense fallback={null}><C {...props}/></Suspense>}`}));
  }}]});
- const chunks=resolve(".next/static/chunks"),css=readdirSync(chunks).filter(f=>f.endsWith(".css")).map(f=>readFileSync(resolve(chunks,f),"utf8")).join("\n");
+ const css=creativeStyles();
  server=createServer((req,res)=>{if(req.url==="/bundle.js"){res.setHeader("Content-Type","text/javascript; charset=utf-8");res.end(result.outputFiles[0].contents);}else if(req.url==="/style.css"){res.setHeader("Content-Type","text/css; charset=utf-8");res.end(css);}else{res.setHeader("Content-Type","text/html; charset=utf-8");res.end('<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/style.css"></head><body><div id="root"></div><script src="/bundle.js"></script></body></html>');}});
  await new Promise<void>(done=>server.listen(0,"127.0.0.1",done));const address=server.address();if(!address||typeof address==="string")throw Error("审查服务器未启动");origin=`http://127.0.0.1:${address.port}`;
 });
@@ -42,13 +42,13 @@ test("只读账号禁用识别、上传、模型和生成操作",async({page})=>
  let rejected=0;await intercept(page,async(path,request)=>{
   if(path.endsWith("/canvas"))return {layout:{version:1,nodes:[],notes:[],hiddenIds:[],viewport:null},revision:0,canWrite:false};
   if(path==="/api/studio/review"){if(request.method()==="POST"){rejected++;return {status:403,json:{error:"只读成员不能修改商品或生成图片"}};}return state();}
- },"viewer");await page.goto(origin+"/workspace?sku=review");const button=page.getByRole("button",{name:"识别实拍与产品资料",exact:true});await expect(button).toBeDisabled();await expect(page.getByLabel("工作台创作要求")).toBeDisabled();await expect(page.getByRole("button",{name:"单张生图",exact:true})).toBeDisabled();await expect(page.getByRole("button",{name:"智能体模型",exact:true})).toBeDisabled();expect(rejected).toBe(0);
+ },"viewer");await page.goto(origin+"/workspace?sku=review");const button=page.getByRole("button",{name:"识别实拍与产品资料",exact:true});await expect(button).toBeDisabled();await expect(page.getByLabel("工作台创作要求")).toBeDisabled();await expect(page.getByRole("button",{name:"单张生图",exact:true})).toBeDisabled();await page.getByRole("button",{name:"精细操作",exact:true}).click();await expect(page.getByRole("button",{name:"智能体模型",exact:true})).toBeDisabled();expect(rejected).toBe(0);
 });
 test("联网设置即时保存，刷新恢复已保存的选择",async({page})=>{
  let writes=0;const saved=state();await intercept(page,async(path,request)=>{
   if(path.endsWith("/canvas"))return {layout:{version:1,nodes:[],notes:[],hiddenIds:[],viewport:null},revision:0,canWrite:true};
   if(path==="/api/studio/review"){if(request.method()==="POST"){writes++;Object.assign(saved.settings,request.postDataJSON().data);return {ok:true};}return saved;}
- });await page.goto(origin+"/workspace?sku=review");await expect(page.getByText("布局已保存",{exact:true})).toBeAttached();const toggle=page.getByRole("switch",{name:"联网",exact:true});await expect(toggle).toHaveAttribute("aria-checked","false");await toggle.click();await expect(toggle).toHaveAttribute("aria-checked","true");await expect.poll(()=>writes).toBe(1);await page.reload();await expect(toggle).toHaveAttribute("aria-checked","true");expect(writes).toBe(1);
+ });await page.goto(origin+"/workspace?sku=review");await expect(page.getByText("布局已保存",{exact:true})).toBeAttached();await page.getByRole("button",{name:"精细操作",exact:true}).click();const toggle=page.getByRole("switch",{name:"联网",exact:true});await expect(toggle).toHaveAttribute("aria-checked","false");await toggle.click();await expect(toggle).toHaveAttribute("aria-checked","true");await expect.poll(()=>writes).toBe(1);await page.reload();await page.getByRole("button",{name:"精细操作",exact:true}).click();await expect(toggle).toHaveAttribute("aria-checked","true");expect(writes).toBe(1);
 });
 test("缺少imageIds的历史会话正常打开并补齐默认值",async({page})=>{
  const errors:string[]=[];page.on("pageerror",e=>errors.push(e.message));const snapshot=state();snapshot.settings={agentId:models.find(m=>m.kind==="agent")!.id} as never;
@@ -77,9 +77,9 @@ test("设置保存失败显示重试，刷新后恢复草稿并继续保存",asy
   if(path.endsWith("/canvas"))return {layout:{version:1,nodes:[],notes:[],hiddenIds:[],viewport:null},revision:0,canWrite:true};
   if(path==="/api/studio/review"){if(request.method()==="POST"){writes++;if(offline)return {status:503,json:{error:"模拟设置保存离线"}};Object.assign(saved.settings,request.postDataJSON().data);return {ok:true};}return saved;}
  });
- await page.goto(origin+"/workspace?sku=review");const toggle=page.getByRole("switch",{name:"联网",exact:true});await expect(toggle).toHaveAttribute("aria-checked","false");await toggle.click();
+ await page.goto(origin+"/workspace?sku=review");await page.getByRole("button",{name:"精细操作",exact:true}).click();const toggle=page.getByRole("switch",{name:"联网",exact:true});await expect(toggle).toHaveAttribute("aria-checked","false");await toggle.click();
  await expect(page.getByRole("button",{name:"重试保存设置",exact:true})).toBeVisible();expect(saved.settings.webEnabled).toBe(false);
- offline=false;await page.reload();await expect(toggle).toHaveAttribute("aria-checked","true");await expect.poll(()=>saved.settings.webEnabled).toBe(true);expect(writes).toBeGreaterThanOrEqual(2);
+ offline=false;await page.reload();await page.getByRole("button",{name:"精细操作",exact:true}).click();await expect(toggle).toHaveAttribute("aria-checked","true");await expect.poll(()=>saved.settings.webEnabled).toBe(true);expect(writes).toBeGreaterThanOrEqual(2);
 });
 
 test("历史修改报价不再显示，报价后的警告仍保留",async({page})=>{

@@ -11,6 +11,8 @@ import "@/styles/creative/canvas.css";
 import "@/styles/creative/library.css";
 import "@/styles/creative/admin.css";
 import "@/styles/creative/workspace.css";
+import "@/styles/creative/production.css";
+import "@/styles/creative/image-tools.css";
 export const metadata: Metadata = { title: "家具创作室" };
 export default function PreviewLayout({ children }: { children: React.ReactNode }) {
   return <PreviewProvider>{children}</PreviewProvider>;

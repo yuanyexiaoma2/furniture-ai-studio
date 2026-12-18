@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import {submissionKey,forgetSubmission} from "./design-preview/submission-key";
 import Image from "next/image";
 import { Pencil, X, LoaderCircle } from "@/components/icons/concept-icons";
 import { Button } from "@/components/ui/button";
@@ -23,11 +24,15 @@ export function ImageEditPanel({ source, product, availability, readonly, onClos
     event.preventDefault(); setPending(true); setError(""); setNotice("");
     const form = new FormData(event.currentTarget);
     try {
+      const payload={sourceJobId:source.id,sourceAssetId:source.resultAssetIds[0],editIntent:form.get("editIntent"),aspectRatio,resolution};
+      const scope="product-edit:"+product.id+":"+source.id;
+      const requestKey=submissionKey(scope,JSON.stringify(payload));
       let response: Response;
-      try { response = await fetch(`/api/products/${product.id}/edits`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sourceJobId: source.id, sourceAssetId: source.resultAssetIds[0], editIntent: form.get("editIntent"), aspectRatio, resolution }) }); }
+      try { response = await fetch(`/api/products/${product.id}/edits`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({...payload,requestKey}) }); }
       catch { throw new Error("提交结果未确认，请先刷新生成记录，核对后再重试"); }
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "编辑任务创建失败");
+      forgetSubmission(scope,requestKey);
       setNotice("编辑任务已加入队列，原图保留，新版本会出现在生成记录中。");
       try { await onQueued(); } catch { setNotice("编辑任务已提交，请刷新生成记录查看新版本。"); }
     } catch (error) { setError(error instanceof Error ? error.message : "编辑提交失败"); }

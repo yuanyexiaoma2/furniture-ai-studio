@@ -19,3 +19,7 @@ src/generated/
 # 任务10未完成验收的本地录屏与生成图包，保留文件但不提交大体积二进制
 /docs/task-10/recordings/
 /docs/task-10/*.zip
+
+# 日常评审导出留在本机，既有受版本控制的样例不变。
+/docs/review/*.html
+/docs/review/*-assets/

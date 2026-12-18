@@ -284,7 +284,7 @@
 }
 
 /* 准备修正：统一首页内容轴，1440×900首屏可见任务卡；不进入3a。 */
-.p-home { width:100%; max-width:none; padding:0 var(--content-gutter) 48px; background:var(--background); }
+.p-home { width:100%; max-width:none; padding:0 var(--content-gutter) 32px; background:var(--background); }
 .p-home-composer-wrap,.r1-home-tasks,.l-home-last { width:min(100%,clamp(720px,52vw,var(--content-max-home))); max-width:var(--content-max-home); margin-left:auto; margin-right:auto; }
 .p-home-input { width:100%; max-width:none; padding:20px 24px; background:var(--composer-surface); border-color:var(--home-composer-edge); box-shadow:var(--home-composer-shadow); }
 .p-home-input:has(textarea:focus) { border-color:color-mix(in srgb,var(--ring) 44%,var(--home-composer-edge)); }
@@ -328,7 +328,7 @@
 .p-app .image-tool-references button { position: absolute; right: 0; top: 0; background: var(--p-panel); }
 .p-app .image-tool-error { color: var(--destructive); font-size: var(--text-sm); }
 @media(max-width:700px) { .p-app .image-tool-page { margin: 24px auto; padding: 0 16px; } .p-app .image-tool-layout { grid-template-columns: minmax(0,1fr); gap: 16px; } .p-app .image-tool-drop { min-height: 240px; } .p-app .image-tool-settings { padding: 18px; } }
-.p-app .home-tools { width: 100%; max-width: var(--content-max-list); margin: 40px auto 32px; }
+.p-app .home-tools { width: 100%; max-width: var(--content-max-list); margin: 26px auto 24px; }
 .p-app .home-tools-heading { margin-bottom: 16px; padding-inline: 6px; }
 .p-app .home-tools-heading h2 { margin: 0; font-size: var(--text-section); font-weight: 500; }
 .p-app .home-tools-grid { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 10px; }
@@ -372,3 +372,17 @@
 @media(max-width:1100px) { .p-app .home-tools { max-width: var(--content-max-home); } .p-app .home-tools-grid { grid-template-columns: repeat(3,minmax(0,1fr)); } }
 @media(max-width:600px) { .p-app .home-tools-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px 6px; } .p-portal .home-tool-images { grid-template-columns: repeat(2,minmax(0,1fr)); } }
 @media(prefers-reduced-motion:reduce) { .p-app .home-tool-card { transition: none; } }
+.p-app .home-recent { width: 100%; max-width: var(--content-max-list); margin: 8px auto 0; padding-inline: 6px; }
+.p-app .home-recent-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.p-app .home-recent-head h2 { margin: 0; font-size: var(--text-section); font-weight: 500; }
+.p-app .home-recent-head a { display: inline-flex; align-items: center; gap: 4px; font-size: var(--text-sm); color: var(--p-subtle); text-decoration: none; }
+.p-app .home-recent-head a:hover { color: var(--foreground); }
+.p-app .home-recent-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; }
+.p-app .home-recent-card { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); color: var(--foreground); text-decoration: none; transition: border-color .15s,background-color .15s; }
+.p-app .home-recent-card:hover { border-color: var(--p-selection); background: var(--p-hover); }
+.p-app .home-recent-card img,.p-app .home-recent-empty { width: 46px; height: 46px; flex: none; border-radius: 8px; object-fit: cover; background: var(--muted); border: 1px solid var(--border); }
+.p-app .home-recent-card>div { min-width: 0; flex: 1; display: grid; gap: 2px; }
+.p-app .home-recent-card strong { font-size: var(--text-sm); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.p-app .home-recent-card small { font-size: var(--text-xs); color: var(--p-subtle); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media(max-width:1100px) { .p-app .home-recent { max-width: var(--content-max-home); } .p-app .home-recent-grid { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+@media(max-width:600px) { .p-app .home-recent-grid { grid-template-columns: 1fr; } }

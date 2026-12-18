@@ -1,10 +1,12 @@
 import {z} from "zod";
 import {expansionSchema} from "@/lib/expansion-rules";
 
+import {presets} from "@/lib/expansion-layout";
 const draftSchema=z.object({
- productId:z.string().optional(),images:z.array(z.object({id:z.string(),name:z.string()})).max(2),
+ productId:z.string().optional(),images:z.array(z.object({id:z.string(),name:z.string(),historyId:z.string().optional(),sourceJobId:z.string().optional(),purpose:z.string().optional()})).max(2),
  prompt:z.string(),environment:z.enum(["keep","adapt"]),modelId:z.string(),resolution:z.string(),ratio:z.string(),
- extent:expansionSchema.optional(),
+ extent:expansionSchema.optional(),preset:z.enum(presets).optional(),factor:z.number().min(0).max(3).optional(),anchor:z.number().int().min(-1).max(8).optional(),
+ jobId:z.string().optional(),
 });
 export type ToolDraft=z.infer<typeof draftSchema>;
 const key=(scope:string)=>"furniture-tool-draft:"+scope;

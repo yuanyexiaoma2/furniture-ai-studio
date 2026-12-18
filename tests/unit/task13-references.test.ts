@@ -13,7 +13,6 @@ import {conversationImageSchema,imageReferenceLimit,selectGenerationReferences,r
 import type {Prisma} from "../../src/generated/prisma/client";
 import type {ModelCandidate} from "../../src/lib/models.config";
 import {prepareAgentEdit} from "../../src/lib/agent-actions";
-import {databaseCircuit} from "../../src/lib/gateway-circuit";
 import {studioEditReferences} from "../../src/lib/studio-main";
 
 const styles:SlotReference[]=[{assetId:"style-a",purpose:"只参考右侧柔和光线"},{assetId:"style-b",purpose:"只参考冷灰环境色调"}];
@@ -35,7 +34,7 @@ function context(references:SlotReference[]=styles){
  let sourceInput:Record<string,unknown>={};
  const find=({where}: {where:{id:string}})=>assets.find(a=>a.id===where.id);
  const match=({where}: {where:{id:{in:string[]};productId?:string;type?:string|{not:string};deletedAt?:null}})=>assets.filter(a=>where.id.in.includes(a.id)&&(!where.productId||a.productId===where.productId)&&(!where.type||(typeof where.type==="string"?a.type===where.type:a.type!==where.type.not))&&(!("deletedAt"in where)||a.deletedAt===null));
- const tx={$executeRaw:async()=>{},product:{findUnique:async()=>product},asset:{findMany:async(a:Parameters<typeof match>[0])=>match(a),count:async(a:Parameters<typeof match>[0])=>match(a).length,findUnique:async(a:Parameters<typeof find>[0])=>find(a),findUniqueOrThrow:async(a:Parameters<typeof find>[0])=>{const r=find(a);if(!r)throw Error("不存在");return r;}},productIdentityVersion:{findUnique:async()=>null,findFirst:async()=>null},generationJob:{findUnique:async()=>({id:"job",productId:product.id,status:"success",resultAssetIds:["source"],input:sourceInput}),findUniqueOrThrow:async()=>({input:sourceInput})}} as unknown as Prisma.TransactionClient;
+ const tx={$executeRaw:async()=>{},gatewayCircuit:{findUnique:async()=>null},product:{findUnique:async()=>product},asset:{findMany:async(a:Parameters<typeof match>[0])=>match(a),count:async(a:Parameters<typeof match>[0])=>match(a).length,findUnique:async(a:Parameters<typeof find>[0])=>find(a),findUniqueOrThrow:async(a:Parameters<typeof find>[0])=>{const r=find(a);if(!r)throw Error("不存在");return r;}},productIdentityVersion:{findUnique:async()=>null,findFirst:async()=>null},generationJob:{findUnique:async()=>({id:"job",productId:product.id,status:"success",resultAssetIds:["source"],input:sourceInput}),findUniqueOrThrow:async()=>({input:sourceInput})}} as unknown as Prisma.TransactionClient;
  return {tx,assets,plan,frozen,setSource:(input:Record<string,unknown>)=>{sourceInput=input;}};
 }
 async function scene(c=candidate){const state=context();return {...state,prepared:await prepareSceneInput(state.tx,"product-a","不读可变旧意图","1:1",c,"2K",state.frozen)};}
@@ -98,9 +97,8 @@ test("扩图冻结真实范围并改变最终KIE比例，原实拍和风格引�
  await assert.rejects(prepareEditInput(s.tx,"product-a","扩展","1:1","2K",{sourceJobId:"job",sourceAssetId:"source"},candidate,["mask"],undefined,extent),/不能同时/);
 });
 
-test("对话修改的1K、2K、4K与Auto设置进入实际KIE请求和费用估算",async t=>{
+test("对话修改的1K、2K、4K与Auto设置进入实际KIE请求和费用估算",async()=>{
  const previous=process.env.KIE_API_KEY;process.env.KIE_API_KEY="local-test";
- t.mock.method(databaseCircuit,"isOpen",async()=>false);
  try{
   const s=await scene();s.setSource(s.prepared.input);
   const tx=s.tx as unknown as {generationJob:{findFirst:()=>Promise<unknown>};imagePack:{findFirst:()=>Promise<unknown>}};

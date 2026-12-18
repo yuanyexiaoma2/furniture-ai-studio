@@ -8,6 +8,20 @@ import {identityLockSchema,visualPlanSchema,type IdentityLock} from "./visual-pl
 type Session = {id:string;productId:string;settings:unknown;confirmedPack:boolean;confirmedProfileId:string|null};
 const hash=(value:unknown)=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
+// 只检查用户填写的意见，跳过自动附加的整套方案和明确否定的重识别要求。
+export function correctsProductIdentity(feedback:string){
+ const text=feedback.split("\n已编辑方案：",1)[0].replace(/\s+/g,"");
+ return text.split(/[，。；!?！？,;]/).some(part=>{
+  if(/(?:不用|无需|别|不必|不要|不需要)(?:再|重新|再次)?(?:分析|识别|核对|检查|读图|看图|看一下实拍|核实)/.test(part))return false;
+  if(/(?:重新|再)(?:看图|读图|看一下实拍|识别|核实|核对|检查|分析)(?:一下|一次)?(?:这款|这个|全部|所有)?(?:商品|产品|实拍|结构|材质|尺寸|规格|颜色|原图|图片|$)/.test(part))return true;
+  if(/(?:背景|墙面|场景|道具|环境|装饰|光线|配饰)/.test(part)&&!/(?:商品|产品|主体)/.test(part))return false;
+  const fact=/(?:产品|商品|主体|实拍|结构|材质|尺寸|规格|部件|颜色|层数|板材|数量|五金|高度|宽度|长度)/;
+  return fact.test(part)&&/(?:纠正|修正|更正|认错|看错|有误|错误|错了|不对|实际|应为|应该是|不是|原本是|实为|准确的是)/.test(part)
+   || /(?:是|应为).{1,12}不是.{1,12}(?:层|个|件|根|厘米|毫米|cm|mm)/i.test(part)
+   || /(?:产品|商品|主体)(?:的)?(?:材质|结构|尺寸|规格|颜色|层数)?(?:是|为).+/.test(part);
+ });
+}
+
 export async function visualIdentityInputs(client:typeof db|Prisma.TransactionClient,productId:string,settings:unknown,draftRevision:number){
  const excluded=conversationImages(settings).filter(image=>image.role==="reference"||image.role==="source").map(image=>image.assetId);
  const product=await client.product.findUniqueOrThrow({where:{id:productId},select:{name:true,category:true,dimensions:true,materials:true,colors:true,sellingPoints:true,identityTraits:true}});
@@ -21,7 +35,8 @@ export async function visualIdentityInputs(client:typeof db|Prisma.TransactionCl
  const supplementIds=documents.flatMap(doc=>doc.assetId&&!photoIds.includes(doc.assetId)?[doc.assetId]:[]).slice(0,3);
  const versionId=version?.id??null;
  const sourcesKey=hash({name,category,dimensions,materials,colors,sellingPoints,draftRevision,photos:photos.map(({id,storageKey})=>[id,storageKey]),documents:allDocuments.map(({id,assetId,storageKey,text,imageType})=>[id,assetId,storageKey,hash(text),imageType])});
- const key=hash({sourcesKey,versionId,identityTraits});
+ const revision=(settings as {imageReviewRevision?:string}|null)?.imageReviewRevision;
+ const key=hash({sourcesKey,versionId,identityTraits,revision});
  return {key,sourcesKey,facts,photoIds,documents,supplementIds,versionId,photos,allDocuments};
 }
 export type VisualIdentityInputs=Awaited<ReturnType<typeof visualIdentityInputs>>;

@@ -35,7 +35,7 @@ export async function runStudioRequest<T>(userId:string,operation:string,request
    if(data.state==="success"||data.state==="failed"&&data.result!==undefined)return {replay:true,result:data.result as T};
    if(data.state==="failed")throw new StudioRequestError(data.error??"上次提交未完成，请核对记录后重新提交",data.status??503,"failed");
    // 已创建项目遇到进程中断时，返回保留的项目，仍不重新上传或自动识别。
-   if(["create_project","direct_upload"].includes(operation)&&data.result!==undefined&&Date.now()-Date.parse(data.startedAt)>10*60_000)return {replay:true,result:data.result as T};
+   if(["create_project","direct_upload","direct_reference"].includes(operation)&&data.result!==undefined&&Date.now()-Date.parse(data.startedAt)>10*60_000)return {replay:true,result:data.result as T};
    throw new StudioRequestError("同一次提交仍在处理或等待结果，请稍后重试，不会重复提交",409,"running");
   }
   await tx.studioLibraryEntry.create({data:{id,kind:STUDIO_REQUEST_KIND,name:operation,data:json(initial)}});

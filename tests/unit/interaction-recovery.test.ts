@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {models} from "../../src/design-preview/mock/models";
 import {workspaceMessageText} from "../../src/lib/workspace-messages";
 import {useModelStore,resolveSelection,demoSession} from "../../src/components/design-preview/model-store";
-import {useLiveStore,activateLiveProduct} from "../../src/components/design-preview/live-store";
+import {useLiveStore,activateLiveProduct,mergeMessagePage} from "../../src/components/design-preview/live-store";
 import {startWorkspaceSettings} from "../../src/components/design-preview/workspace-settings";
 import {clientSubmissionSignature,submissionKey,forgetSubmission} from "../../src/components/design-preview/submission-key";
 import type {StudioSnapshot} from "../../src/lib/studio-main";
@@ -13,6 +13,14 @@ Object.defineProperty(globalThis,"sessionStorage",{configurable:true,value:{getI
 const snapshot=(id:string)=>({product:{id,assets:[]},settings:{},conversationAssets:[],pack:{slots:[]},agent:{session:{mode:"quick"},cards:[]}} as unknown as StudioSnapshot);
 const reset=()=>{useModelStore.getState().reset();useModelStore.getState().setCatalog(models);useModelStore.getState().startSession(demoSession,true);};
 const fetchOriginal=globalThis.fetch;
+
+test("后台轮询保留旧对话、刷新重叠消息，历史断档要求补读",()=>{
+ const messages=Array.from({length:105},(_,i)=>({id:String(i),role:"assistant",text:String(i)}));
+ const previous=[{id:"tool",role:"tool",text:"工具"},...messages.slice(0,80)];
+ previous[70]={...previous[70],text:"旧版本"};
+ assert.deepEqual(mergeMessagePage(previous,messages.slice(55)),messages);
+ assert.equal(mergeMessagePage(messages.slice(0,40),messages.slice(55)),null);
+});
 
 test("A 的迟到操作不能覆盖 B，也不能清掉 B 的忙碌状态",async()=>{
  let release!:(value:Response)=>void;

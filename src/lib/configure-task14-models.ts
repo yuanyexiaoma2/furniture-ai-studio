@@ -19,7 +19,7 @@ export async function configureTask14Models(agentIds:string[]=[]){
    const probe=preserveProbeHistory(modelChanged?{history:previousProbe?.history}:previousProbe??{},related);
    const data={name:definition.name,kind:"agent",candidate:json(definition.candidate),probe:json(probe)};
    const availability={enabled:true,visible:true};
-   await tx.studioModel.upsert({where:{id:definition.id},create:{id:definition.id,...data,...availability},update:{...data,...(targeted?availability:{})}});
+   await tx.studioModel.upsert({where:{id:definition.id},create:{id:definition.id,...data,...availability},update:data});
    // 保留旧行及其探测证据，旧ID作为别名解析；目录只显示规范行。
    for(const alias of related.filter(r=>r.id!==definition.id))await tx.studioModel.update({where:{id:alias.id},data:{candidate:json(definition.candidate),probe:json({...alias.probe as object,aliasOf:definition.id})}});
   }

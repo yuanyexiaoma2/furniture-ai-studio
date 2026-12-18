@@ -1,4 +1,7 @@
 import "dotenv/config";
+import {productSnapshot} from "../../src/lib/product-data";
+import {packSnapshot} from "../../src/lib/image-packs";
+import {readReviewSource} from "../../src/lib/review-source";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
@@ -24,6 +27,9 @@ test("项目删除：确认、权限、进行中任务拦截、幂等撤销与�
   await db.llmCall.update({where:{id:call.id},data:{status:"success"}});
   await setProductDeleted(product.id,owner,true,product.sku);await setProductDeleted(product.id,owner,true,product.sku);
   assert((await deletedProductIds()).includes(product.id));await assert.rejects(assertProductActive(db,product.id),/已删除/);
+  assert.equal(await productSnapshot(product.id),null);
+  await assert.rejects(packSnapshot(product.id),/已删除/);
+  await assert.rejects(readReviewSource(product.id),/已删除/);
   assert.equal(await db.product.count({where:{id:product.id}}),1);assert.equal(await db.asset.count({where:{id:asset.id,deletedAt:null}}),1);assert.equal(Number((await db.llmCall.findUniqueOrThrow({where:{id:call.id}})).costUsd),.01);assert.equal(Number((await db.generationJob.findUniqueOrThrow({where:{id:job.id}})).costUsd),.03);
   await assert.rejects(setProductDeleted(product.id,other,false),/自己创建/);
   await setProductDeleted(product.id,{...other,role:"admin"},false);await setProductDeleted(product.id,owner,false);

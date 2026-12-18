@@ -1,4 +1,4 @@
-import "dotenv/config";
+import "./worker-env";
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { db } from "../src/lib/db";

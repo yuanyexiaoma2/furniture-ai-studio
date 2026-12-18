@@ -4,7 +4,7 @@
 
 需要 Node.js 22.12+或24 LTS、Docker，以及本地PostgreSQL和MinIO。
 
-1. 首次运行：复制 .env.example 为 .env，填写数据库、MinIO、Auth.js及管理员账号配置；AUTH_URL保持 http://localhost:3000。智能体使用服务端ZENMUX_API_KEY，生图使用KIE_API_KEY，所有凭据只保存在本机.env。
+1. 首次运行：复制 .env.example 为 .env，填写数据库、MinIO、Auth.js及管理员账号配置；AUTH_URL保持 http://localhost:3000。保留 `STUDIO_AGENT_PROVIDER=google`，填写服务端的 `GEMINI_API_KEY` 和 `KIE_API_KEY`。手动选择 ZenMux 智能体或使用同款备用生图线路时，还需配置 `ZENMUX_API_KEY`。网页和 worker 均优先使用进程环境变量，再按 Next.js 的优先级读取本机配置，包括 `.env.local` 和 `.env`。两者应使用相同的运行环境。
 2. 安装并启动依赖、应用迁移：
 
 ```powershell
@@ -14,7 +14,7 @@ npx prisma generate
 npx prisma migrate deploy
 ```
 
-新环境再执行 `npm run seed`、`npm run seed:task10` 和 `npm run configure:models` 初始化账号、品类和模型目录。已有环境升级不需要重复导入种子，也不要重置数据库。
+新环境再执行 `npm run seed`、`npm run seed:task10` 和 `npm run configure:models` 初始化账号、品类和模型目录。已有环境升级不需要重复导入种子，也不要重置数据库。登记模型时会保留已有开关，如需重新开放请在模型管理页操作。
 
 本轮品类经验初始化执行 `node --conditions=react-server --import tsx scripts/import-visual-patterns.ts`：保留原示例并标记为示例，导入用户提供的鞋架视觉经验；9条案例图片引用保持待上传。竞品参考以产品资料页上传的5–10张截图或链接为主，不再依赖Tavily。可选的Gemini Google Search文字补充默认关闭（`GOOGLE_SEARCH_ENABLED=false`）；只有验证ZenMux返回带来源的搜索结果后才启用，失败不阻塞规划。
 
@@ -32,9 +32,9 @@ npm run worker
 
 如果本机访问模型服务需要代理，在启动网页、worker和真实验收进程前设置 `NODE_USE_ENV_PROXY=1`、`HTTPS_PROXY`、`HTTP_PROXY` 为本机实际可用地址，`NO_PROXY=localhost,127.0.0.1,::1` 保持数据库和MinIO直连。不要把代理端口或凭据写进业务代码。
 
-评分页升级需要执行上面的Prisma生成和迁移命令；新增评分表独立于经验库。打开 `docs/review/<sku>.html` 可离线查看，点击“打开可保存评分的评审页”后登录评分；实时汇总为 `/reviews/summary`，离线汇总为 `docs/review/summary.html`。
+评分页升级需要执行上面的Prisma生成和迁移命令；新增评分表独立于经验库。打开 `docs/review/<sku>.html` 可离线查看，点击“打开可保存评分的评审页”后登录评分；实时汇总为 `/reviews/summary`，离线汇总为 `docs/review/summary.html`。新增离线 HTML 和配套图片默认由 Git 忽略。已跟踪的评审示例和汇总仍需在提交前核对。
 
-本地验证：`npm run lint`、`npm run typecheck`、`npm run build`、`npm run test:units`（完整106项纯单元测试）、`npm run test:visual-plan`、`npm run test:canvas`、`npm run test:image-models`。浏览器回归执行 `npm run test:e2e`，两个隔离Agent流程另用 `npm run test:agent:browser`；需先启动网页和本地依赖，不截图或录屏。自动回归使用本地模拟模型；真实验收另需明确授权。
+本地验证：`npm run lint`、`npm run typecheck`、`npm run build`、`npm run test:units`（含画布交互和渲染环境校验）、`npm run test:visual-plan`、`npm run test:canvas`、`npm run test:image-models`。浏览器回归执行 `npm run test:e2e`，两个隔离Agent流程另用 `npm run test:agent:browser`；需先启动网页和本地依赖，不截图或录屏。自动回归使用本地模拟模型；真实验收另需明确授权。
 
 UI 截图验收需先启动网页并配置本地管理员登录；阶段3使用 `node --import tsx scripts/ui-snapshots.ts --mode=compare --baseline=docs/ui-audit/baseline-phase3 --output=docs/ui-audit/phase3-check --audit`。固定夹具覆盖44种页面/主题/宽度组合，不调用模型或写入商品。比较前核对Chrome、操作系统和字体文件指纹；环境变化先在原版提交重拍基线，不直接出差异率。历史阶段1基线仍保留。已知问题见 [known-issues](docs/ui-audit/known-issues.md)。
 
@@ -48,11 +48,11 @@ UI静态检查执行 `npm run lint:ui`：仅保留6项商品/品牌数据色白�
 - 正式入口：`/`创作首页、`/skus`项目列表、`/workspace?sku=产品ID`工作台。原/design-preview对应页面保留301跳转及登录回跳。
 - 账号密码登录、角色权限、账号管理和私有素材访问。管理员入口为 `/admin`，模型管理为 `/admin/models`，另有用户及网关管理。
 - 实拍/文档上传、产品理解、档案确认；Agent分析本产品卖点、研究竞品、检索品类经验，再提出逐图位可编辑的视觉方案。确认后冻结选择，报价、提交和生成读取同一份快照。
-- 关键图位4–8提供2–3个方向及理由，点选后确认冻结；场景和道具从池子挑选，支持陈列/机位/光线/备注编辑及按意见重写。本SKU及同品类最近5个其它SKU的已用组合去重，记录原方案与确认方案差异。对话提案、规划图包及旧单张入口共用同一流程。
+- 默认提供一套推荐方案，明确要求比较时提供多个方向。场景、道具与历史组合仅作建议。支持编辑陈列、机位、光线和备注，按意见重写时会针对明确的商品纠错重新分析。对话提案、规划图包及旧单张入口共用同一流程。
 - 首页完整静态创作提示保留Tab补全；首页与对话输入面板采用20px圆角、轻边框，聚焦无视觉变化，底栏按钮常态透明；旧工作流控制台共用输入样式，首页外层不接管键盘焦点。
 - 画布选图引用、便签与布局保存、生成进度、大图预览、候选修改和下载；固定跟随工具条、真实像素角标、多选对比/下载/移除、布局撤销重做及整合后的底部工具；手机可切换对话与画布。
 - 对话按整图或局部范围推进修改；画布支持矩形/画笔蒙版和修改要求，服务端合成保证蒙版外像素不变。每次修改保留新旧版本，可对比、切换终稿；优秀定稿提炼为案例和经验，另经人工确认入库。
-- 智能体默认 Gemini 3.8 Flash，经ZenMux调用；生图默认KIE Nano Banana 2.1，另可手动选择GPT Image 2.5、Nano Banana 2、Nano Banana Pro、Qwen3。Auto目前优先默认候选。
+- 智能体默认使用 Google Gemini 4 Neon，可手动选择经 ZenMux 调用的 GPT-6.2 Sol 或 Claude Haiku 5.5。Google 调用失败不会切换线路。生图默认使用 KIE Nano Banana 2.1，另有 Nano Banana 2、3、Pro，GPT Image 2.5、2.6 和 Qwen3。Auto 优先使用默认模型。已成功出图的 KIE 任务只重试原结果的下载或转存。
 - `/products/[id]`保留为“产品资料”，支持身份全文、实拍管理、单张方案与独立历史；新版产品卡可进入。旧图包工作页 `/products/[id]/pack`继续保留。
 - 产品资料支持主图与补充图、参数、卖点、竞品截图和链接；竞品逐图拆解空间/道具/陈列/卖点讲法/机位，再归纳常见套路、同质化与差异化机会。无参考图时方案顶部明确提示；联网文字仅作补充参考。
 - `/library`支持单个历史Listing文件夹导入（1–30张图片+可选TXT/JSON参数），Agent拆解后先待审，人工编辑审核通过才入库。每次方案生成、确认或样图落盘会更新 `docs/review/<sku>.html`，在同一页查看方案和所有样图版本。

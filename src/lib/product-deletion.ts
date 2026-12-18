@@ -6,8 +6,15 @@ import type {Prisma} from "@/generated/prisma/client";
 export const DELETED_PRODUCT_KIND="deleted_product";
 const markerId=(productId:string)=>"deleted-product:"+productId;
 type Store=Pick<Prisma.TransactionClient,"studioLibraryEntry">;
+export async function productDeleted(store:Store,productId:string){
+ return Boolean(await store.studioLibraryEntry.findUnique({where:{id:markerId(productId)},select:{id:true}}));
+}
+export async function lockActiveProduct(tx:Prisma.TransactionClient,productId:string){
+ await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${productId}, 0))`;
+ await assertProductActive(tx,productId);
+}
 export async function assertProductActive(store:Store,productId:string){
- if(await store.studioLibraryEntry.findUnique({where:{id:markerId(productId)},select:{id:true}}))throw new StudioError("该项目已删除",404);
+ if(await productDeleted(store,productId))throw new StudioError("该项目已删除",404);
 }
 export async function deletedProductIds(){
  const rows=await db.studioLibraryEntry.findMany({where:{kind:DELETED_PRODUCT_KIND},select:{id:true}});

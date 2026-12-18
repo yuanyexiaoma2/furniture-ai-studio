@@ -1,8 +1,8 @@
 import {test,expect,type Page,type Request} from "@playwright/test";
 import {build} from "esbuild";
 import {createServer,type Server} from "node:http";
-import {readFileSync,readdirSync} from "node:fs";
-import {resolve} from "node:path";
+import {creativeStyles} from "./fixtures/creative-styles";
+import {readFileSync} from "node:fs";
 import {models} from "../src/design-preview/mock/models";
 import {emptyProfile} from "../src/lib/profile-rules";
 let server:Server,origin:string;
@@ -19,14 +19,14 @@ test.beforeAll(async()=>{
  export const usePathname=()=>useSyncExternalStore(subscribe,()=>location.pathname);
  `:args.path.endsWith("link")?`import React from 'react';export default function Link({children,...props}){return <a {...props}>{children}</a>}`:`import React,{lazy,Suspense} from 'react';export default function dynamic(load){const C=lazy(load);return props=><Suspense fallback={null}><C {...props}/></Suspense>}`}));
  }}]});
- const chunks=resolve(".next/static/chunks"),css=readdirSync(chunks).filter(f=>f.endsWith(".css")).map(f=>readFileSync(resolve(chunks,f),"utf8")).join("\n")+readFileSync("src/styles/creative/workspace.css","utf8")+readFileSync("src/styles/creative/home.css","utf8");
+ const css=creativeStyles();
  server=createServer((req,res)=>{if(req.url==="/bundle.js"){res.setHeader("Content-Type","text/javascript; charset=utf-8");res.end(result.outputFiles[0].contents);}else if(req.url==="/style.css"){res.setHeader("Content-Type","text/css; charset=utf-8");res.end(css);}else{res.setHeader("Content-Type","text/html; charset=utf-8");res.end('<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/style.css"></head><body><div id="root"></div><script src="/bundle.js"></script></body></html>');}});
  await new Promise<void>(done=>server.listen(0,"127.0.0.1",done));const address=server.address();if(!address||typeof address==="string")throw Error("审查服务器未启动");origin=`http://127.0.0.1:${address.port}`;
 });
 test.afterAll(async()=>{if(server)await new Promise<void>((done,reject)=>server.close(error=>error?reject(error):done()));});
 function state(){return {product:{id:"review",sku:"REVIEW",name:"本地审查",category:"柜",assets:[]},conversationAssets:[],settings:{agentId:models.find(m=>m.kind==="agent")!.id,imageId:models.find(m=>m.kind==="image")!.id,imageIds:[models.find(m=>m.kind==="image")!.id],auto:true,resolution:"2K",webEnabled:false},categories:[],searches:[],pack:{slots:[]},agent:{session:{id:"session",mode:"quick",running:false,confirmedPack:false,confirmedProfileId:null},profile:emptyProfile(),understanding:{percent:0},costs:{llmUsd:0,imagesUsd:0,searchUsd:0,estimated:false},cards:[],messages:[],tools:[],documents:[]}};}
 async function intercept(page:Page,handler:(path:string,request:Request)=>Promise<unknown>,role="admin"){
- await page.route("**/*",async route=>{const request=route.request(),url=new URL(request.url());if(url.origin!==origin)return route.abort();if(/^\/design-preview\/home-banana\/[a-z-]+\.webp$/.test(url.pathname))return route.fulfill({status:200,contentType:"image/webp",body:readFileSync("public"+url.pathname)});if(url.pathname.startsWith("/design-preview/")||url.pathname.startsWith("/api/assets/"))return route.fulfill({status:200,contentType:"image/webp",body:readFileSync("public/design-preview/sofa.webp")});if(!url.pathname.startsWith("/api/"))return route.continue();let result=await handler(url.pathname,request);if(result===undefined){if(url.pathname==="/api/auth/session")result={user:{id:"test-user",name:"本地审查",role},expires:"2099-01-01T00:00:00Z"};else if(url.pathname==="/api/studio/saved-references")result=[];else if(url.pathname==="/api/studio/models")result={models};else result={error:"未模拟路径："+url.pathname};}const response=result as {status?:number;json?:unknown};return route.fulfill(typeof response.status==="number"?response:{status:200,json:result});});
+ await page.route("**/*",async route=>{const request=route.request(),url=new URL(request.url());if(url.origin!==origin)return route.abort();if(/^\/design-preview\/home-banana\/[a-z-]+\.webp$/.test(url.pathname))return route.fulfill({status:200,contentType:"image/webp",body:readFileSync("public"+url.pathname)});if(url.pathname.startsWith("/design-preview/")||url.pathname.startsWith("/api/assets/"))return route.fulfill({status:200,contentType:"image/webp",body:readFileSync("public/design-preview/sofa.webp")});if(!url.pathname.startsWith("/api/"))return route.continue();let result=await handler(url.pathname,request);if(result===undefined){if(url.pathname==="/api/auth/session")result={user:{id:"test-user",name:"本地审查",role},expires:"2099-01-01T00:00:00Z"};else if(url.pathname==="/api/studio/saved-references")result=[];else if(url.pathname.startsWith("/api/studio/fresh/jobs/"))result={status:"success",stage:"已完成",asset:{id:"new-result",width:1600,height:900}};else if(url.pathname==="/api/studio/models")result={models};else result={error:"未模拟路径："+url.pathname};}const response=result as {status?:number;json?:unknown};return route.fulfill(typeof response.status==="number"?response:{status:200,json:result});});
 }
 
 async function fixture(page:Page,role="admin",hidden=false){
@@ -34,7 +34,7 @@ async function fixture(page:Page,role="admin",hidden=false){
  snapshot.pack.slots=[{id:"slot",name:"客厅场景",slotType:"scene",method:"manual_upload",candidateCount:1,finalAssetId:null,jobs:[{id:"generation",status:"success",retriedById:null,assets:[{id:"image",width:512,height:512}],input:{generationMode:"direct"},costUsd:0,reservedUsd:0,provider:"simulation",model:"本地模拟"}]}] as never;
  await intercept(page,async(path,request)=>{
   if(request.method()==="POST")calls.push(request.postDataJSON()?.action??"post");
-  if(path==="/api/studio")return [{id:"review",name:"当前柜子",sku:"REVIEW"},{id:"empty",name:"空项目",sku:"EMPTY"}];
+  if(path==="/api/studio")return [{id:"review",name:"当前柜子",sku:"REVIEW",category:"柜",assets:[]},{id:"empty",name:"空项目",sku:"EMPTY",category:"柜",assets:[]}];
   if(path==="/api/studio/review")return request.method()==="GET"?snapshot:{ok:true};
   if(path==="/api/studio/empty")return state();
   if(path.endsWith("/canvas"))return {layout:{version:1,nodes:[],notes:[],hiddenIds:hidden?["image"]:[],viewport:null},revision:0,canWrite:role!=="viewer"};
@@ -63,6 +63,7 @@ test("五张首页卡片在亮暗主题及窄屏可见，套图直接打开画�
  await expect(page).toHaveURL(/\/workspace\?tool=pack$/);
  await expect(page.getByRole("heading",{name:"套图生成",exact:true})).toBeVisible();
  await expect(page.getByLabel("工作台创作要求")).toHaveValue("保留我的创作要求");
+ await expect(page.getByAltText("refine-before.webp 预览")).toBeVisible();
  await expect(page.getByRole("list",{name:"套图素材"})).toContainText("refine-before.webp");
  await expect(page.getByRole("button",{name:"开始做套图",exact:true})).toBeEnabled();
  expect(filePickerOpened).toBe(false);expect(calls).toEqual([]);
@@ -111,12 +112,12 @@ test("新产品可从四个独立入口上传并提交，扩图冻结范围，�
   await page.getByLabel(tool==="direct"?"上传新产品参考图":"上传新产品原图",{exact:true}).setInputFiles("public/design-preview/home-banana/refine-before.webp");
   await expect(page.getByAltText("新产品原图",{exact:true})).toBeVisible();expect(new URL(page.url()).pathname).toBe("/tools/"+tool);expect(uploads).toBe(1);expect(requests).toEqual([]);
   if(tool==="expand"){
-   await page.getByRole("button",{name:"设置扩图范围"}).click();const dialog=page.getByRole("dialog",{name:"扩展画面"});await expect(dialog).toBeVisible();await dialog.getByRole("button",{name:"16:9",exact:true}).click();await dialog.getByRole("button",{name:"确认",exact:true}).click();await expect(dialog).not.toBeVisible();expect(requests).toEqual([]);
+   await page.getByRole("button",{name:"16:9",exact:true}).click();await expect(page.locator(".it-sheet")).toBeVisible();expect(requests).toEqual([]);
   }
   const button=page.getByRole("button",{name:{recolor:"生成新配色",expand:"开始扩图",cutout:"开始抠图",direct:"生成一张"}[tool],exact:true});
   await button.click();
   if(tool==="recolor"){await expect(page.getByRole("alert")).toContainText("暂时不可用");await expect(page.getByLabel("目标颜色和材质",{exact:true})).toHaveValue("黑色木纹");await expect(page.getByAltText("新产品原图",{exact:true})).toBeVisible();await button.click();}
-  await expect.poll(()=>new URL(page.url()).pathname).toBe("/workspace");
+  await expect(page.getByRole("link",{name:"下载结果"})).toHaveAttribute("href","/api/assets/new-result?download=1");
   const submitted=requests.filter(r=>r.action==="submit") as {selection:{productId:string;referenceAssetIds:string[];edit?:{tool:string;sourceAssetId:string;expansion?:unknown};prompt:string};requestKey:string}[];
   expect(submitted[0].selection.productId).toBe("fresh");expect(submitted[0].requestKey).toBe(submitted.at(-1)?.requestKey);
   if(tool==="direct"){expect(submitted[0].selection.referenceAssetIds).toEqual(["uploaded"]);expect(submitted[0].selection.prompt).toContain("温暖玄关");}
@@ -137,7 +138,7 @@ test("新工具支持纯文字生成、上传失败重试、只读保护及窄�
  });
  await page.goto(origin+"/tools/cutout");await page.setViewportSize({width:390,height:844});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
  const input=page.getByLabel("上传新产品原图",{exact:true});await input.setInputFiles("public/design-preview/home-banana/refine-before.webp");await expect(page.getByRole("alert")).toContainText("上传失败");await input.setInputFiles("public/design-preview/home-banana/refine-before.webp");await expect(page.getByAltText("新产品原图",{exact:true})).toBeVisible();
- await page.goto(origin+"/tools/direct");await page.getByLabel("图片处理要求").fill("一张白色椅子产品图");await page.getByLabel("工具生图模型").selectOption("image-banana");await page.getByRole("button",{name:"生成一张",exact:true}).click();await expect.poll(()=>new URL(page.url()).pathname).toBe("/workspace");expect((submissions[0].selection as {referenceAssetIds:string[]}).referenceAssetIds).toEqual([]);
+ await page.goto(origin+"/tools/direct");await page.getByLabel("图片处理要求").fill("一张白色椅子产品图");await page.getByLabel("工具生图模型").selectOption("image-banana");await page.getByRole("button",{name:"生成一张",exact:true}).click();await expect(page.getByRole("link",{name:"下载结果"})).toHaveAttribute("href","/api/assets/new-result?download=1");expect((submissions[0].selection as {referenceAssetIds:string[]}).referenceAssetIds).toEqual([]);
  await page.unrouteAll();await fixture(page,"viewer");await page.goto(origin+"/tools/cutout");await expect(page.getByLabel("上传新产品原图",{exact:true})).toBeDisabled();await expect(page.getByRole("button",{name:"开始抠图"})).toBeDisabled();
 });
 
@@ -222,6 +223,7 @@ test("新人在套图画布准备实拍，失败可重试，确认方案后生�
  await expect(step).toContainText("核对产品档案");
  await step.getByRole("button",{name:"查看并继续"}).click();
  await page.getByRole("button",{name:"确认并保存档案"}).click();
+ await page.getByRole("button",{name:"精细操作",exact:true}).click();
  await page.getByRole("button",{name:"请搭档想场景"}).click();
  await expect(page.getByRole("textbox",{name:"工作台创作要求"})).toHaveValue(/先给建议/);
  expect(actions).toEqual(["inspect","category","approve"]);
@@ -267,20 +269,339 @@ test("独立扩图刷新后恢复原图和范围，上传与提交的丢失响�
  await input.setInputFiles("public/design-preview/home-banana/refine-before.webp");
  await expect(page.getByAltText("新产品原图",{exact:true})).toBeVisible();
  expect(uploads).toEqual([uploads[0],uploads[0]]);
- await page.getByRole("button",{name:"设置扩图范围"}).click();
- const dialog=page.getByRole("dialog",{name:"扩展画面"});
- await dialog.getByRole("button",{name:"16:9",exact:true}).click();
- await dialog.getByRole("button",{name:"确认",exact:true}).click();
+ await page.getByRole("button",{name:"16:9",exact:true}).click();await expect(page.locator(".it-sheet")).toBeVisible();
  const submit=page.getByRole("button",{name:"开始扩图"});
  await submit.click();
  await expect(page.getByRole("alert")).toContainText("暂未收到生成结果");
  await page.reload();
  await expect(page.getByAltText("新产品原图",{exact:true})).toBeVisible();
  await expect(page.getByLabel("图片处理要求")).toHaveValue("延续墙面和地板");
- await expect(page.getByRole("button",{name:"调整扩图范围"})).toBeVisible();
+ await expect(page.getByRole("button",{name:"16:9",exact:true})).toHaveAttribute("aria-pressed","true");
  await submit.click();
  await expect(page.getByRole("alert")).toBeVisible();
  expect(submits).toHaveLength(2);expect(submits[1]).toEqual(submits[0]);
  expect(submits[1].selection.productId).toBe("fresh");
  expect(submits[1].selection.edit).toMatchObject({tool:"expand",sourceAssetId:"uploaded",expansion:expect.any(Object)});
+});
+
+test("窄屏精调扩图，查询失败只重读进度，刷新可对比下载并基于上次结果继续",async({page})=>{
+ let reads=0;
+ const edits:Record<string,unknown>[]=[];
+ await intercept(page,async(path,request)=>{
+  if(path.startsWith("/api/studio/fresh/jobs/")){
+   if(!reads++)return {status:503,json:{error:"模拟读取异常"}};
+   if(reads===2)return {status:"pending",stage:"本地排队"};
+   return {status:"success",stage:"已完成",asset:{id:"result",width:1600,height:1000}};
+  }
+  if(path!=="/api/studio/direct")return;
+  if(request.headers()["content-type"]?.startsWith("multipart"))return {productId:"fresh",results:[{assetId:"first",filename:"a.webp"}]};
+  const body=request.postDataJSON();
+  if(body.action==="quote")return {fingerprint:"f"};
+  edits.push(body.selection.edit);
+  return {productId:"fresh",jobId:"job"+edits.length};
+ });
+ await page.setViewportSize({width:375,height:750});
+ await page.goto(origin+"/tools/expand");
+ await page.getByRole("button",{name:"4:5",exact:true}).click();
+ await page.getByLabel("上传新产品原图").setInputFiles("public/design-preview/sofa.webp");
+ await expect(page.locator(".it-sheet")).toBeVisible();
+ const box=await page.locator(".it-sheet").boundingBox();
+ expect(Math.abs(box!.width/box!.height-.8)).toBeLessThan(.01);
+ await page.getByRole("button",{name:"原图左上"}).click();
+ await page.getByText("四边精调（px）").click();
+ await expect(page.getByLabel("左像素")).toHaveValue("0");
+ await page.getByLabel("左像素").fill("75");await page.getByLabel("左像素").press("Enter");
+ await expect(page.getByLabel("输出宽度像素")).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+ await page.getByRole("button",{name:"开始扩图"}).click();
+ await expect(page.getByRole("alert")).toContainText("模拟读取异常");
+ await page.getByRole("button",{name:"重新读取进度"}).click();
+ await expect(page.getByRole("heading",{name:"本地排队"})).toBeVisible();
+ await page.reload();
+ await expect(page.getByAltText("生成结果")).toBeVisible();
+ await page.getByRole("button",{name:"原图",exact:true}).click();
+ await expect(page.getByAltText("处理前原图")).toBeVisible();
+ await expect(page.getByRole("link",{name:"下载结果"})).toHaveAttribute("href","/api/assets/result?download=1");
+ expect(edits).toHaveLength(1);expect(edits[0].expansion).toMatchObject({offsetX:75,offsetY:0});
+ await page.getByRole("button",{name:"继续扩图"}).click();
+ await page.getByRole("button",{name:"开始扩图"}).click();
+ await expect(page.getByAltText("生成结果")).toBeVisible();
+ expect(edits[1]).toMatchObject({sourceJobId:"job1",sourceAssetId:"result",tool:"expand"});
+});
+
+test("换色材质图与单张两张参考图的用途按顺序提交",async({page})=>{
+ let count=0;
+ const submissions:{edit?:unknown;referenceAssetIds:string[];prompt:string}[]=[];
+ await intercept(page,async(path,request)=>{
+  if(path!=="/api/studio/direct")return;
+  if(request.headers()["content-type"]?.startsWith("multipart"))return {productId:"fresh",results:[{assetId:"ref"+(++count),filename:"img.webp"}]};
+  const body=request.postDataJSON();
+  if(body.action==="quote")return {fingerprint:"f"};
+  submissions.push(body.selection);
+  return {productId:"fresh",jobId:"job"};
+ });
+ const file="public/design-preview/sofa.webp";
+ await page.goto(origin+"/tools/recolor");
+ await page.getByLabel("上传新产品原图").setInputFiles(file);
+ await page.getByRole("button",{name:"胡桃木"}).click();
+ await page.getByLabel("上传换色参考图").setInputFiles(file);
+ await expect(page.getByAltText("颜色材质参考")).toBeVisible();
+ await page.getByRole("button",{name:"生成新配色"}).click();
+ await expect(page.getByAltText("生成结果")).toBeVisible();
+ expect(submissions[0].edit).toMatchObject({sourceAssetId:"ref1",appearanceChange:{referenceAssetId:"ref2",description:"胡桃木"}});
+ await page.goto(origin+"/tools/direct");
+ const input=page.getByLabel("上传新产品参考图");
+ await input.setInputFiles(file);
+ await page.getByLabel("参考图 1 用途").selectOption("产品外观");
+ await input.setInputFiles(file);
+ await page.getByLabel("参考图 2 用途").selectOption("光线色调");
+ await page.getByLabel("图片处理要求").fill("沙发摆到露台上");
+ await page.getByRole("button",{name:"生成一张"}).click();
+ await expect(page.getByAltText("生成结果")).toBeVisible();
+ expect(submissions[1].referenceAssetIds).toEqual(["ref3","ref4"]);
+ expect(submissions[1].prompt).toMatch(/第1张图片仅参考产品外观。\n第2张图片仅参考光线色调/);
+});
+
+test("桌面扩图首屏可操作，拖动可以定位原图并调整边界",async({page})=>{
+ await intercept(page,async(path)=>path==="/api/studio/direct"?{productId:"fresh",results:[{assetId:"first",filename:"a.webp"}]}:undefined);
+ await page.setViewportSize({width:1366,height:768});
+ await page.goto(origin+"/tools/expand");
+ const submit=page.getByRole("button",{name:"开始扩图"});
+ await expect(submit).toBeDisabled();
+ await page.getByLabel("上传新产品原图").setInputFiles("public/design-preview/sofa.webp");
+ await expect(submit).toBeEnabled();
+ await expect(page.locator(".it-movable")).toBeVisible();
+ await expect(submit).toBeInViewport({ratio:1});
+ const img=page.locator(".it-movable");
+ const start=await img.boundingBox();
+ const x=start!.x+start!.width/2,y=start!.y+start!.height/2;
+ await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+18,y+12,{steps:4});await page.mouse.up();
+ await expect.poll(async()=>Math.round((await img.boundingBox())!.x-start!.x)).toBeGreaterThan(12);
+ await page.getByRole("button",{name:"自定义"}).click();
+ const edge=await page.getByRole("button",{name:"拖动右边框"}).boundingBox();
+ const width=page.getByLabel("输出宽度像素");
+ const before=Number(await width.inputValue());
+ await page.mouse.move(edge!.x+13,edge!.y+13);await page.mouse.down();await page.mouse.move(edge!.x+39,edge!.y+13,{steps:6});await page.mouse.up();
+ expect(Number(await width.inputValue())).toBeGreaterThan(before);
+});
+
+test("搭档默认收起八张生成明细，轮询保留展开状态，收起后用原对话提交",async({page})=>{
+ const snapshot=state(),messages:string[]=[],commands:string[]=[];
+ const jobs=Array.from({length:8},(_,i)=>({
+  id:"job-"+i,status:i===7?"running":"success",retriedById:null,createdAt:new Date(1700000000000+i).toISOString(),
+  assets:i===7?[]:[{id:"output-"+i,width:512,height:512}],input:{generationMode:"direct",sourceAssetId:"upload"},
+  provider:"kie",model:"mock-banana",accepted:true,costUsd:0,reservedUsd:0,
+ }));
+ snapshot.pack.slots=jobs.map((job,i)=>({id:"slot-"+i,name:"场景"+i,slotType:"scene",method:"manual_upload",candidateCount:1,finalAssetId:null,jobs:[job]})) as never;
+ let reads=0;
+ await intercept(page,async(path,request)=>{
+  if(path.endsWith("/canvas"))return {layout:{version:1,nodes:[],notes:[],hiddenIds:[],viewport:null},revision:0,canWrite:true};
+  if(path==="/api/studio/review"){
+   if(request.method()==="GET"){reads++;return snapshot;}
+   commands.push(request.postDataJSON().action);return {ok:true};
+  }
+ });
+ await page.route("**/api/products/review/agent",async route=>{
+  messages.push(route.request().postDataJSON().text);
+  await route.fulfill({status:200,contentType:"text/event-stream",body:'data: {"type":"done"}\n\n'});
+ });
+ await page.goto(origin+"/workspace?sku=review");
+ const progress=page.getByRole("button",{name:/创作进度/}),advanced=page.getByRole("button",{name:"精细操作"});
+ const input=page.getByLabel("工作台创作要求"),logs=page.getByRole("region",{name:"创作执行进度"});
+ await expect(progress).toContainText("已完成 7/8");
+ await expect(progress).toHaveAttribute("aria-expanded","false");
+ await expect(logs).toBeHidden();
+ await expect(advanced).toHaveAttribute("aria-expanded","false");
+ await expect(page.getByRole("button",{name:"生图模型",exact:true})).toBeHidden();
+ await expect(page.getByText("修改版本 · 对比与回退")).toBeHidden();
+ const text="保留产品造型，窗边的光线再柔和一些";
+ await input.fill(text);
+ await progress.click();
+ await expect(logs).toBeVisible();
+ await expect(logs.locator(".prod-progress>div")).toHaveCount(8);
+ const previous=reads;
+ jobs[7].status="failed";
+ await expect.poll(()=>reads,{timeout:10000}).toBeGreaterThan(previous);
+ await expect(progress).toContainText("1 张失败");
+ await expect(logs).toBeVisible();
+ await progress.click();
+ await expect(logs).toBeHidden();
+ await advanced.click();
+ await expect(page.getByText("修改版本 · 对比与回退")).toBeVisible();
+ await expect(page.getByRole("button",{name:"生图模型",exact:true})).toBeVisible();
+ await advanced.click();
+ await expect(input).toHaveValue(text);
+ await expect(page.getByRole("button",{name:"发送创作要求"})).toBeInViewport();
+ expect(commands.filter(action=>action!=="settings")).toEqual([]);
+ expect(messages).toEqual([]);
+ await page.getByRole("button",{name:"发送创作要求"}).click();
+ await expect.poll(()=>messages).toEqual([text]);
+ await expect(progress).toHaveAttribute("aria-expanded","false");
+});
+
+test("画布在旧视口完全偏离时找回图片，保留有效视口、自由位置与隐藏状态",async({page})=>{
+ const snapshot=state();
+ snapshot.pack.slots=Array.from({length:7},(_,i)=>({
+  id:"s"+i,name:"场景 "+(i+1),slotType:"scene",method:"manual_upload",candidateCount:1,finalAssetId:null,
+  jobs:Array.from({length:i===6?2:1},(_,v)=>({
+   id:"job"+i+v,status:"success",retriedById:null,assets:[{id:"img"+i+v,width:2048,height:2048}],
+   input:{generationMode:"direct"},costUsd:0,reservedUsd:0,provider:"simulation",model:"模拟",
+  })),
+ })) as never;
+ const frames=Array.from({length:7},(_,i)=>({id:"slot-s"+i,x:i%3*340,y:Math.floor(i/3)*376,width:i===6?548:288,height:300}));
+ const layout={version:1,nodes:frames,notes:[],hiddenIds:["img50"],viewport:{x:215.2,y:-5057.6666,zoom:2.2}};
+ const writes:typeof layout[]=[];
+ await intercept(page,async(path,request)=>{
+  if(path==="/api/studio/review")return request.method()==="GET"?snapshot:{ok:true};
+  if(path.endsWith("/canvas")){
+   if(request.method()==="PUT")writes.push(request.postDataJSON().layout);
+   return {layout:writes.at(-1)??layout,revision:62+writes.length,canWrite:true};
+  }
+ });
+ await page.setViewportSize({width:1440,height:900});
+ await page.goto(origin+"/workspace?sku=review");
+ const first=page.locator('[data-picture="img00"]'),last=page.locator('[data-picture="img61"]');
+ await expect(page.getByText("布局已保存",{exact:true})).toBeAttached();
+ await expect(last).toBeInViewport({ratio:.8,timeout:4500});
+ await expect(first).toBeInViewport({ratio:.8});
+ await expect(page.locator('[data-picture="img50"]')).toHaveCount(0);
+ for(const write of writes){
+  expect(write.hiddenIds).toEqual(layout.hiddenIds);
+  for(const frame of frames)expect(write.nodes.find(n=>n.id===frame.id)).toMatchObject({x:frame.x,y:frame.y});
+ }
+ // 用户上次放大了最后一组图片，允许前几张在屏幕外。
+ layout.viewport={x:40,y:-1420,zoom:2};
+ writes.length=0;
+ await page.reload();
+ await expect(page.getByRole("button",{name:"缩放百分比菜单"})).toContainText("200%");
+ await expect(last).toBeInViewport();
+ await expect(first).not.toBeInViewport();
+});
+
+test("粘贴上传中拦截回车，拒收保留草稿，重试带上引用",async({page})=>{
+ const snapshot=state(),messages:{canvas:{referenceAssetIds:string[]}}[]=[];
+ let complete!:()=>void;
+ const delay=new Promise<void>(resolve=>{complete=resolve;});
+ await intercept(page,async(path)=>{
+  if(path==="/api/studio/review")return snapshot;
+  if(path.endsWith("/canvas"))return {layout:{version:1,nodes:[],notes:[],hiddenIds:[],viewport:null},revision:0,canWrite:true};
+  if(path.endsWith("/documents")){
+   await delay;
+   snapshot.conversationAssets=[{id:"pasted",type:"style_ref",width:512,height:512}] as never;
+   return {results:[{assetId:"pasted"}]};
+  }
+ });
+ await page.route("**/api/products/review/agent",route=>{
+  messages.push(route.request().postDataJSON());
+  const event=messages.length===1?{type:"error",text:"搭档仍在处理上一条请求"}:{type:"done"};
+  return route.fulfill({contentType:"text/event-stream",body:"data: "+JSON.stringify(event)+"\n\n"});
+ });
+ await page.goto(origin+"/workspace?sku=review");
+ const input=page.getByLabel("工作台创作要求"),send=page.getByLabel("发送创作要求");
+ await input.fill("按刚刚粘贴的图片调整");
+ await expect(send).toBeEnabled();
+ await input.evaluate(el=>{
+  const data=new DataTransfer();
+  data.items.add(new File(["test"],"image.png",{type:"image/png"}));
+  el.dispatchEvent(new ClipboardEvent("paste",{bubbles:true,cancelable:true,clipboardData:data}));
+ });
+ await expect(send).toBeDisabled();
+ await input.press("Enter");expect(messages).toHaveLength(0);
+ complete();
+ await expect(page.locator(".t11-references")).toContainText("本次引用 1 张");
+ await input.press("Enter");
+ await expect(page.getByText("搭档仍在处理上一条请求")).toBeVisible();
+ await expect(input).toHaveValue("按刚刚粘贴的图片调整");
+ await expect(page.getByText(/连接已中断/)).toHaveCount(0);
+ await send.click();
+ await expect(input).toHaveValue("");
+ expect(messages.map(m=>m.canvas.referenceAssetIds)).toEqual([["pasted"],["pasted"]]);
+});
+
+test("搭档忙碌时回车不提交，上传失败不显示成功，空项目不显示导出",async({page})=>{
+ const snapshot=state();snapshot.agent.session.running=true;
+ let calls=0;
+ await intercept(page,async path=>{
+  if(path==="/api/studio/review")return snapshot;
+  if(path.endsWith("/canvas"))return {layout:{version:1,nodes:[],notes:[],hiddenIds:[],viewport:null},revision:0,canWrite:true};
+  if(path.endsWith("/agent"))calls++;
+  if(path.endsWith("/documents"))return {status:400,json:{error:"图片上传失败"}};
+ });
+ await page.setViewportSize({width:390,height:800});
+ await page.goto(origin+"/workspace?sku=review");
+ await expect(page.locator(".prod-open")).toBeVisible();
+ expect(await page.locator(".prod-open").evaluate(el=>el.scrollWidth<=el.clientWidth)).toBeTruthy();
+ await expect(page.getByLabel("导出图包",{exact:true})).toHaveCount(0);
+ await page.getByRole("tab",{name:"对话"}).click();
+ const input=page.getByLabel("工作台创作要求");
+ await input.fill("保留草稿");await input.press("Enter");
+ await input.evaluate(el=>{
+  const data=new DataTransfer();
+  data.items.add(new File(["test"],"image.png",{type:"image/png"}));
+  el.dispatchEvent(new ClipboardEvent("paste",{bubbles:true,cancelable:true,clipboardData:data}));
+ });
+ await expect(page.getByText("图片上传失败")).toBeVisible();
+ await expect(page.getByText(/已粘贴/)).toHaveCount(0);
+ expect(calls).toBe(0);await expect(input).toHaveValue("保留草稿");
+});
+
+for(const historyFirst of [true,false])test("历史图片始终复制到独立项目 · "+(historyFirst?"先选历史":"先传新品"),async({page})=>{
+ const snapshot=state(),requests:string[]=[];
+ snapshot.pack.slots=[{id:"slot",name:"客厅场景",jobs:[{status:"success",assets:[{id:"old-image"}]}]}] as never;
+ await intercept(page,async(path,request)=>{
+  if(path==="/api/studio")return [{id:"old",name:"旧产品",sku:"OLD",assets:[]}];
+  if(path==="/api/studio/old")return snapshot;
+  if(path!=="/api/studio/direct")return;
+  if(request.headers()["content-type"].includes("multipart")){
+   const form=request.postDataBuffer()!.toString("latin1");
+   expect(form.includes('name="productId"\r\n\r\nnew')).toBe(historyFirst);
+   expect(form.includes('name="productId"\r\n\r\nold')).toBe(false);
+   return {productId:"new",results:[{assetId:"photo",filename:"photo.webp"}]};
+  }
+  const body=request.postDataJSON();
+  if(body.action==="copy_reference"){
+   expect(body.sourceProductId).toBe("old");expect(body.sourceAssetId).toBe("old-image");
+   expect(body.productId).toBe(historyFirst?undefined:"new");
+   return {productId:"new",assetId:"copied"};
+  }
+  expect(body.selection.productId).toBe("new");
+  expect(body.selection.referenceAssetIds).toEqual(historyFirst?["copied","photo"]:["photo","copied"]);
+  requests.push(body.action);
+  return body.action==="quote"?{fingerprint:"fp"}:{productId:"new",jobId:"job"};
+ });
+ await page.goto(origin+"/tools/direct");
+ for(const history of [historyFirst,!historyFirst]){
+  if(history){
+   await page.getByRole("button",{name:"从历史作品选择"}).click();
+   await page.getByLabel("功能目标产品").selectOption("old");
+   await page.getByRole("button",{name:"客厅场景 · 图片 1"}).click();
+   await page.getByRole("button",{name:"选作参考图"}).click();
+  }else await page.getByLabel("上传新产品参考图").setInputFiles("public/design-preview/home-banana/refine-before.webp");
+  await expect(page.getByLabel("参考图 "+(history===historyFirst?1:2)+" 用途")).toBeVisible();
+ }
+ await page.getByLabel("图片处理要求").fill("按参考布置场景");
+ await page.getByRole("button",{name:"生成一张"}).click();
+ await expect.poll(()=>requests).toEqual(["quote","submit"]);
+});
+
+test("首页图片参数带入套图并进入项目创建请求",async({page})=>{
+ let payload="";
+ await intercept(page,async(path,request)=>{
+  if(path!=="/api/studio")return;
+  if(request.method()==="GET")return [];
+  payload=request.postDataBuffer()!.toString();
+  return {status:503,json:{error:"模拟停止"}};
+ });
+ await page.goto(origin+"/");
+ await page.getByLabel("更多创作选项").click();
+ await page.getByLabel("图片比例",{exact:true}).click();
+ await page.getByRole("option",{name:"3:4",exact:true}).click();
+ await page.getByLabel("生成张数",{exact:true}).click();
+ await page.getByRole("option",{name:"6",exact:true}).click();
+ await page.keyboard.press("Escape");
+ await page.getByLabel("首页上传实拍").setInputFiles("public/design-preview/home-banana/refine-before.webp");
+ await page.getByRole("button",{name:"套图生成",exact:true}).click();
+ await expect(page.locator(".ws-pack-guide")).toContainText("6 张 · 3:4");
+ await page.getByRole("button",{name:"开始做套图",exact:true}).click();
+ await expect.poll(()=>payload.includes('{"count":6,"ratio":"3:4"}')).toBe(true);
 });

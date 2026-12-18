@@ -7,7 +7,7 @@ import {flushWorkspaceSettings} from "./workspace-settings";
 import {useSession,signOut} from "next-auth/react";
 import Link from "next/link";
 import {useTheme} from "next-themes";
-import {ArrowLeft,Download,Layers,Monitor,Moon,Plus,Settings2,Sun,UserRound} from "@/components/icons/concept-icons";
+import {ArrowLeft,Download,Layers,Monitor,Moon,Plus,Sun,UserRound} from "@/components/icons/concept-icons";
 import {motion} from "motion/react";
 import {Button} from "./ui/button";
 import {Input} from "./ui/input";
@@ -38,7 +38,7 @@ export function PreviewApp({page,tool}:{page:PreviewPage;tool?:ImageTool}) {
  const {data:account}=useSession();const name=account?.user?.name??"账户",role=account?.user?.role;
  const router=useRouter();const {theme,setTheme}=useTheme();const syncTheme=usePreviewStore(s=>s.setTheme);
  const mounted=useSyncExternalStore(emptySubscribe,()=>true,()=>false);
- const [assetsOpen,setAssetsOpen]=useState(false),[productOpen,setProductOpen]=useState(page==="product"),[settings,setSettings]=useState(false),[exportOpen,setExportOpen]=useState(false);
+ const [assetsOpen,setAssetsOpen]=useState(false),[productOpen,setProductOpen]=useState(page==="product"),[exportOpen,setExportOpen]=useState(false),[review,setReview]=useState(false);
  const live=useLiveStore(s=>s.snapshot);
  const understanding=live?.agent.understanding.percent??0;
  const workspace=page==="workspace"||page==="product";
@@ -49,15 +49,14 @@ export function PreviewApp({page,tool}:{page:PreviewPage;tool?:ImageTool}) {
    {!workspace&&<nav className="p-product-nav" aria-label="产品导航"><Link className={page==="home"?"active":""} href="/">首页</Link><Link className={page==="skus"?"active":""} href="/skus">SKU</Link>{<Link className={page==="library"?"active":""} href="/library">模板库</Link>}</nav>}
    {workspace&&<><div className="p-topbar-title">{live?.product.assets[0]&&<img src={"/api/assets/"+live.product.assets[0].id} alt="SKU 缩略图"/>}<strong>{live?.product.name??"新建创作"}</strong></div>{SHOW_UNCONNECTED_FEATURES&&<Button className="p-coming-brand" variant="ghost" disabled>品牌 · 即将开放</Button>}<Button variant="outline" className="p-top-product-button" onClick={()=>setProductOpen(true)} aria-label={understanding?"产品卡，理解度 "+understanding+"%":"产品卡 · 未建档"}>{understanding>0&&<span className="p-mini-ring" style={{background:"conic-gradient(var(--p-selection) "+understanding+"%,var(--border) 0)"}} aria-hidden="true"/>}<span>{understanding?"产品卡":"产品卡 · 未建档"}</span></Button></>}
    <div className="p-topbar-end"><div className="w-theme-segments" role="group" aria-label="主题切换">{[{value:"system",label:"跟随系统",Icon:Monitor},{value:"light",label:"亮色",Icon:Sun},{value:"dark",label:"暗色",Icon:Moon}].map(t=><button key={t.value} aria-label={t.label+"主题"} title={t.label} aria-pressed={mounted&&theme===t.value} onClick={()=>setTheme(t.value)}><t.Icon size="md"/></button>)}</div>
-   <TipButton label="设置" onClick={()=>setSettings(true)}><Settings2 size="md"/></TipButton>
-   {workspace&&<Button className="p-top-export-button" aria-label="导出图包" onClick={()=>setExportOpen(true)}><Download size="md"/><span>导出图包</span></Button>}
+   {workspace&&live&&<Button className="prod-open" size="sm" variant="outline" onClick={()=>setReview(true)}>整套预览</Button>}
+   {workspace&&live?.pack.slots.some(slot=>slot.jobs.some(job=>job.status==="success"&&job.assets.length>0))&&<Button className="p-top-export-button" aria-label="导出图包" onClick={()=>setExportOpen(true)}><Download size="md"/><span>导出图包</span></Button>}
    <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="p-icon-button" aria-label="头像菜单"><span className="p-avatar">{name.slice(0,1)}</span></Button></DropdownMenuTrigger><DropdownMenuContent className="p-portal" align="end"><DropdownMenuLabel>{name} · {role==="admin"?"管理员":role==="viewer"?"只读成员":"设计师"}</DropdownMenuLabel><DropdownMenuSeparator/><DropdownMenuRadioGroup value={theme} onValueChange={setTheme}><DropdownMenuRadioItem value="light"><Sun size="md" className="mr-2"/>亮色</DropdownMenuRadioItem><DropdownMenuRadioItem value="dark"><Moon size="md" className="mr-2"/>暗色</DropdownMenuRadioItem><DropdownMenuRadioItem value="system"><Monitor size="md" className="mr-2"/>跟随系统</DropdownMenuRadioItem></DropdownMenuRadioGroup><DropdownMenuSeparator/>{role==="admin"&&<DropdownMenuItem onClick={()=>router.push('/admin/models')}><UserRound size="md" className="mr-2"/>管理后台</DropdownMenuItem>}<DropdownMenuItem onClick={async()=>{try{if(workspace&&live){await useCanvasSession.getState().flush();const id=useLiveStore.getState().snapshot?.product.id;if(id)await flushWorkspaceSettings(id);}await signOut({callbackUrl:"/login"});}catch(e){toast.error(e instanceof Error?e.message:"退出登录失败，请稍后重试");}}}>退出登录</DropdownMenuItem></DropdownMenuContent></DropdownMenu></div>
  </header>
  {page==="tools"&&tool&&<ImageToolPage key={tool} tool={tool}/>} {page==="icons"&&<IconGuide/>}{page==="library"&&<PatternLibrary/>}{page==="home"&&<Home/>}{page==="skus"&&<RealSkuGallery/>}{workspace&&<RealWorkspace/>}{page==="admin"&&<Admin/>}
  <Dialog open={assetsOpen} onOpenChange={setAssetsOpen}><DialogContent className="p-portal p-template-dialog"><DialogHeader><DialogTitle>素材库</DialogTitle><DialogDescription>收集灵感，让下一次创作更轻松。</DialogDescription></DialogHeader><div className="p-assets-grid">{["sofa","living","chair","room","interior","dining"].map(n=><img key={n} src={imagePath(n)} alt="家具灵感素材"/>)}</div></DialogContent></Dialog>
  <RealProductCard open={productOpen} onOpenChange={setProductOpen}/>
- <Dialog open={settings} onOpenChange={setSettings}><DialogContent className="p-portal"><DialogHeader><DialogTitle>设置</DialogTitle><DialogDescription>按你的创作习惯调整工作空间。</DialogDescription></DialogHeader><div className="p-settings"><strong>外观</strong><div>{[{value:"light",label:"亮色",Icon:Sun},{value:"dark",label:"暗色",Icon:Moon},{value:"system",label:"跟随系统",Icon:Monitor}].map(t=><Button key={t.value} variant={theme===t.value?"default":"outline"} onClick={()=>setTheme(t.value)}><t.Icon size="md"/>{t.label}</Button>)}</div><small>主题会保存在这台设备。创作和模型设置连接真实服务。</small></div></DialogContent></Dialog>
- <RealExport open={exportOpen||requestedExport} onOpenChange={v=>{setExportOpen(v);if(!v&&requestedExport){const query=new URLSearchParams(window.location.search);query.delete("export");router.replace("/workspace"+(query.size?"?"+query.toString():""));}}}/>
+ <RealExport review={review} open={review||exportOpen||requestedExport} onOpenChange={v=>{setReview(false);setExportOpen(v);if(!v&&requestedExport){const query=new URLSearchParams(window.location.search);query.delete("export");router.replace("/workspace"+(query.size?"?"+query.toString():""));}}}/>
  </div>;
 }
 export const source=(image:string)=>image.startsWith('/')||image.startsWith('blob:')||image.startsWith('data:')?image:imagePath(image);

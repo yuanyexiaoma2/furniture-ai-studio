@@ -1,4 +1,5 @@
 import "server-only";
+import {shotName} from "./delivery";
 import {appearanceChangeSchema} from "./appearance-change";
 import {fitReferenceUsage,referencePurposePrompt,type ReferenceUse} from "./generation-references";
 import {wrapImagePrompt} from "./visual-plan-rules";
@@ -11,7 +12,10 @@ import { StudioError } from "./studio-error";
 import { defaultSlots, slotSchema, eligibleSlots, batchProgress } from "./pack-rules";
 import { configuredCandidate, monthlySpendUsd, assertUsdQuota } from "./quota";
 import { prepareSceneInput, enqueueImageJob } from "./scene-generation";
-import { workerIsReady, getBoss, expireOverdueJobs } from "./generation-queue";
+import {conversationImageState,requireResolvedImages} from "./conversation-images";
+import {assertBatchConfirmation} from "./interaction-rules";
+import {assertProductActive} from "./product-deletion";
+import { workerIsReady, getBoss } from "./generation-queue";
 import { roundUsd, estimateImageUsd } from "./gateway-cost";
 import { KIE_USD_PER_CREDIT, type SceneAspectRatio } from "./models.config";
 import { quotaShortage } from "./quota-math";
@@ -27,6 +31,7 @@ async function currentPack(tx: Prisma.TransactionClient, productId: string) {
 export async function mutatePack(productId: string, action: Record<string, unknown>) {
   return db.$transaction(async tx => {
     const pack = await currentPack(tx, productId);
+    await tx.imagePack.update({where:{id:pack.id},data:{updatedAt:new Date()}});
     const slots = await tx.imageSlot.findMany({ where: { packId: pack.id, deletedAt: null }, orderBy: { order: "asc" } });
     const max = await tx.imageSlot.aggregate({ where: { packId: pack.id }, _max: { order: true } });
     let order = (max._max.order ?? 0) + 1;
@@ -78,7 +83,7 @@ async function planBatch(tx: Prisma.TransactionClient, productId: string, select
   await lockProduct(tx, productId);
   const session=await tx.agentSession.findUnique({where:{productId_createdById:{productId,createdById:userId}}});
   const settings=settingsOf(session?.settings);
-  const candidate=settings.imageId?await selectedCandidate("image",settings):await configuredCandidate("scene-main");
+  const candidate=settings.imageId?await selectedCandidate("image",settings,tx):await configuredCandidate("scene-main",tx);
   const resolution=settings.resolution==="4K"?"4K":settings.resolution==="1K"?"1K":"2K";
   const pack = await tx.imagePack.findFirst({ where: { productId, isCurrent: true }, include: { slots: { where: { deletedAt: null }, orderBy: { order: "asc" } } } });
   if (!pack) throw new StudioError("请先套用默认图包或新增图位");
@@ -94,7 +99,7 @@ async function planBatch(tx: Prisma.TransactionClient, productId: string, select
     const prompt=snapshot?wrapImagePrompt(String(raw.basePrompt??raw.prompt)+"\n"+referencePurposePrompt(snapshot.referenceUsage,appearance),snapshot.referenceAssetIds):String(raw.prompt);
     const refs=snapshot?snapshot.referenceAssetIds.map(id=>assets.find(a=>a.id===id)!):fitImageReferences(candidate,(raw.referenceAssetIds as string[]).flatMap(id=>assets.filter(a=>a.id===id)));
     validateImageSelection(candidate,String(raw.resolution??"2K"),String(raw.aspect_ratio),prompt,refs.length);
-    const input = { ...raw,...(snapshot?{...snapshot,omittedReferences:[...((raw.omittedReferences??[]) as unknown as ReferenceUse[]),...snapshot.omittedReferences]}:{}),prompt, referenceAssetIds:refs.map(a=>a.id), selectedCandidate:JSON.parse(JSON.stringify(candidate)), autoRetryCount:0, submissionAttempted: false, uncertainCharge: false, referenceRetryCount: 0, image_input: [] };
+    const input = { ...raw,...(snapshot?{...snapshot,omittedReferences:[...((raw.omittedReferences??[]) as unknown as ReferenceUse[]),...snapshot.omittedReferences]}:{}),prompt, referenceAssetIds:refs.map(a=>a.id), selectedCandidate:JSON.parse(JSON.stringify(candidate)), kieResultReady:false, autoRetryCount:0, submissionAttempted: false, uncertainCharge: false, referenceRetryCount: 0, image_input: [] };
     return { pack, candidate, skipped: [] as string[], entries: [{ slotId: old.slotId, count: 1, prepared: { input, estimate: estimateImageUsd(candidate,(raw.resolution??"2K") as "1K"|"2K"|"4K", prompt, refs) } }], old };
   }
   const activeSlots=pack.confirmedPlanId?pack.slots.filter(s=>(s.visualPlan as {confirmationCardId?:string}|null)?.confirmationCardId===pack.confirmedPlanId):pack.slots;
@@ -120,14 +125,22 @@ export async function quoteBatch(userId: string, productId: string, selection: B
 export async function submitBatch(userId: string, productId: string, selection: BatchSelection, fingerprint: string, requestKey: string, sessionId?: string) {
   if (!await workerIsReady()) throw new StudioError("生图 worker 未启动或已离线，请启动后重试", 503);
   await getBoss();
-  await expireOverdueJobs();
   return db.$transaction(async tx => {
     await tx.$queryRaw`SELECT id FROM "User" WHERE id=${userId} FOR UPDATE`;
     const existing = await tx.generationBatch.findUnique({ where: { requestKey } });
     if (existing) { if (existing.createdById !== userId || (await tx.imagePack.findUniqueOrThrow({ where: { id: existing.packId } })).productId !== productId) throw new StudioError("提交编号冲突", 409); return existing.id; }
     const retried = await tx.generationJob.findFirst({ where: { productId, createdById: userId, input: { path: ["batchRequestKey"], equals: requestKey } } });
     if (retried?.batchId) return retried.batchId;
+    // 先重放旧回执，随后在事务里复核新提交，防止其他页面变更确认状态。
+    if(sessionId)await tx.$queryRaw`SELECT id FROM "AgentSession" WHERE id=${sessionId} FOR UPDATE`;
+    const session=sessionId?await tx.agentSession.findFirst({where:{id:sessionId,productId,createdById:userId}}):null;
+    if(sessionId&&!session)throw new StudioError("会话已变更，请刷新后重试",409);
     const plan = await planBatch(tx, productId, selection, userId), quote = summarizePlan(plan);
+    if(session){
+      assertBatchConfirmation(session,plan.pack.slots,plan.pack.confirmedPlanId,plan.old?.slotId??selection.slotId);
+      // 新生成需要先明确对话图片用途。重试沿用失败任务的冻结输入。
+      if(!plan.old)await requireResolvedImages(session.id,[],id=>conversationImageState(id,tx));
+    }
     if (fingerprint !== quote.fingerprint) throw new StudioError("图位、身份特征或价格已变化，请重试生成", 409);
     await assertUsdQuota(tx, userId, quote.estimatedCostUsd);
     const batch = plan.old ? await tx.generationBatch.findUniqueOrThrow({ where: { id: plan.old.batchId! } }) : await tx.generationBatch.create({ data: { packId: plan.pack.id, createdById: userId, slotCount: quote.slotCount, totalCount: quote.totalCount, estimatedCostUsd: quote.estimatedCostUsd, requestKey } });
@@ -157,13 +170,14 @@ export async function submitImmediateBatch(userId:string,productId:string,select
 }
 
 export async function packSnapshot(productId: string) {
-  await expireOverdueJobs();
+  await assertProductActive(db,productId);
   const product = await db.product.findUnique({ where: { id: productId }, include: { assets: { where: { type: "photo", deletedAt: null }, select: { id: true } }, identityVersions: { orderBy: [{ savedAt: "desc" }, { id: "desc" }], take: 1 } } });
   if (!product) throw new StudioError("商品不存在", 404);
-  const pack = await db.imagePack.findFirst({ where: { productId, isCurrent: true }, include: { slots: { where: { deletedAt: null }, orderBy: { order: "asc" }, include: { jobs: { orderBy: { createdAt: "desc" }, include: { retriedBy: { select: { id: true } } } } } }, batches: { orderBy: { createdAt: "desc" }, include: { jobs: { select: { status: true, retriedBy: { select: { id: true } }, costUsd: true, costEstimated: true, completedAt: true } } } } } });
+  const pack = await db.imagePack.findFirst({ where: { productId, isCurrent: true }, include: { slots: { where: { deletedAt: null }, orderBy: { order: "asc" }, include: { jobs: { orderBy: [{ createdAt: "desc" },{id:"desc"}], include: { retriedBy: { select: { id: true } } } } } }, batches: { orderBy: { createdAt: "desc" }, include: { jobs: { select: { status: true, retriedBy: { select: { id: true } }, costUsd: true, costEstimated: true, completedAt: true } } } } } });
   const assets = await db.asset.findMany({ where: { productId, type: "generated", deletedAt: null }, select: { id: true, width: true, height: true } });
+  const assetById=new Map(assets.map(a=>[a.id,a]));
   return { productId, sku: product.sku, name: product.name, photoCount: product.assets.length, identityVersionId: product.identityVersions[0]?.id ?? null, packId: pack?.id ?? null, confirmedPlanId:pack?.confirmedPlanId??null,
-    slots: (pack?.slots ?? []).map(s => ({ id: s.id, name: s.name, order: s.order, slotType: s.slotType, goal: s.goal, method: s.method, candidateCount: s.candidateCount, aspectRatio: s.aspectRatio, finalAssetId: s.finalAssetId, confirmationCardId:(s.visualPlan as {confirmationCardId?:string}|null)?.confirmationCardId??null, jobs: s.jobs.map(j => ({ id: j.id, batchId: j.batchId, retriedById: j.retriedBy?.id ?? null, status: j.status, provider: j.provider, model: j.model, fallback: j.fallback, error: j.error, input: j.input as Record<string, unknown>, costUsd: j.costUsd === null ? null : Number(j.costUsd), reservedUsd: Number(j.reservedUsd), costEstimated: j.costEstimated, credits: j.credits === null ? null : Number(j.credits), createdAt: j.createdAt.toISOString(), durationMs: j.completedAt ? j.completedAt.getTime() - j.createdAt.getTime() : null, assets: assets.filter(a => Array.isArray(j.resultAssetIds) && j.resultAssetIds.includes(a.id)) })) })),
+    slots: (pack?.slots ?? []).map(s => ({ id: s.id, name: shotName(s.name,s.goal), order: s.order, slotType: s.slotType, goal: s.goal, method: s.method, candidateCount: s.candidateCount, aspectRatio: s.aspectRatio, finalAssetId: s.finalAssetId, confirmationCardId:(s.visualPlan as {confirmationCardId?:string}|null)?.confirmationCardId??null, jobs: s.jobs.map(j => ({ id: j.id, accepted:!!j.externalTaskId, updatedAt:j.updatedAt.toISOString(), batchId: j.batchId, retriedById: j.retriedBy?.id ?? null, status: j.status, provider: j.provider, model: j.model, fallback: j.fallback, error: j.error, input: j.input as Record<string, unknown>, costUsd: j.costUsd === null ? null : Number(j.costUsd), reservedUsd: Number(j.reservedUsd), costEstimated: j.costEstimated, credits: j.credits === null ? null : Number(j.credits), createdAt: j.createdAt.toISOString(), durationMs: j.completedAt ? j.completedAt.getTime() - j.createdAt.getTime() : null, assets: Array.isArray(j.resultAssetIds)?j.resultAssetIds.flatMap(id=>typeof id==="string"?assetById.get(id)??[]:[]):[] })) })),
     batches: (pack?.batches ?? []).map(b => ({ id: b.id, createdAt: b.createdAt.toISOString(), ...batchProgress(b.jobs), costUsd: roundUsd(b.jobs.reduce((sum, j) => sum + Number(j.costUsd ?? 0), 0)), costEstimated: b.jobs.some(j => j.costEstimated || j.costUsd === null) })) };
 }
 export type PackSnapshot = Awaited<ReturnType<typeof packSnapshot>>;

@@ -24,9 +24,9 @@ export class KieProvider implements ImageProvider {
     const taskId = await this.submit(kieModelForReferences(this.model, urls.length), requestInput);
     return { kind: "pending", taskId, requestInput };
   }
-  async poll(taskId: string): Promise<ImageGeneration> {
-    const result = await this.getResult(taskId);
-    if (result.status === "pending") return { kind: "pending", taskId };
+  async poll(taskId: string, onGenerated?: () => Promise<void>): Promise<ImageGeneration> {
+    const result = await this.getResult(taskId, onGenerated);
+    if (result.status === "pending") return { kind: "pending", taskId, stage:result.stage };
     if (result.status === "failed") { if (result.referenceUnavailable) throw new ReferenceImageFailure(result.error, result.cost); const classified=kieFailure(result.code??500,result.error);if(!classified.retryable)throw classified; const status = result.code && result.code >= 400 && result.code <= 599 ? result.code : 500; const error = new ImageTaskFailure("kie", result.error, status, status === 429 || status >= 500); Object.assign(error, { cost: result.cost }); throw error; }
     try{return { kind: "done", images: await Promise.all(result.urls.map((url) => this.download(url))), cost: result.cost };}catch{throw new ImageResultTransferFailure("kie","生成已成功，结果下载暂时失败；继续下载原任务",502,true,false);}
   }
@@ -73,15 +73,21 @@ export class KieProvider implements ImageProvider {
     return response.data.taskId as string;
   }
 
-  async getResult(taskId: string): Promise<ImageResult> {
+  async getResult(taskId: string, onGenerated?: () => Promise<void>): Promise<ImageResult> {
     const response = await kieRequest(`${this.baseUrl}/api/v1/jobs/recordInfo?taskId=${encodeURIComponent(taskId)}`, { method: "GET" });
     const data = response.data;
-    if (["waiting", "queuing", "generating"].includes(data?.state)) return { status: "pending" };
+    if (["waiting", "queuing", "generating"].includes(data?.state)) return { status: "pending", stage:data.state };
     if (data?.state === "fail") { const failure = kieFailureForTask(data.failCode, data.failMsg); return { status: "failed", code: failure.status, referenceUnavailable: referenceImageUnavailable(data.failMsg), error: failure.message, cost: kieCreditCost(data.creditsConsumed) }; }
     if (data?.state === "success") {
+      // 先持久化上游成功状态，下载、解析及本地转存都不得再触发付费回退。
+      try {
+        await onGenerated?.();
+      } catch {
+        throw new ImageResultTransferFailure("kie","结果状态暂时无法保存，继续查询原任务");
+      }
       let result;
-      try { result = JSON.parse(data.resultJson); } catch { throw new KieError("KIE 结果数据无法解析，未获得图片地址"); }
-      if (!Array.isArray(result.resultUrls) || !result.resultUrls.length || result.resultUrls.some((url: unknown) => typeof url !== "string" || !url.startsWith("https://"))) throw new KieError("KIE 已完成任务但未返回有效图片地址");
+      try { result = JSON.parse(data.resultJson); } catch { throw new ImageResultTransferFailure("kie","KIE 结果数据无法解析，继续查询原任务"); }
+      if (!Array.isArray(result?.resultUrls) || !result.resultUrls.length || result.resultUrls.some((url: unknown) => typeof url !== "string" || !url.startsWith("https://"))) throw new ImageResultTransferFailure("kie","KIE 已完成任务但未返回有效图片地址");
       return { status: "success", urls: result.resultUrls, cost: kieCreditCost(data.creditsConsumed) };
     }
     throw new KieError("KIE 返回了未知任务状态，请检查账户任务记录");

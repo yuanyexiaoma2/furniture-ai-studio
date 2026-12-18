@@ -15,7 +15,7 @@ export async function configureStudioModels(imageIds:string[]=[]){
  const defaults={enabled:true,visible:true};
  await db.$transaction(entries.map(entry=>{
   const data={name:entry.name,kind:entry.kind,candidate:json(entry.candidate)};
-  return db.studioModel.upsert({where:{id:entry.id},create:{id:entry.id,...data,...defaults},update:targeted?data:{...data,...defaults}});
+  return db.studioModel.upsert({where:{id:entry.id},create:{id:entry.id,...data,...defaults},update:data});
  }));
  if(!targeted)await configureTask14Models();
  return entries.map(({id,name,kind,candidate})=>({id,name,kind,provider:candidate.provider,model:candidate.model}));

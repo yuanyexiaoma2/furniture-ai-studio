@@ -8,7 +8,7 @@ import {studioSnapshot,claimInitialInspection,inspectStudioProduct,confirmStudio
 import {agentSession,json} from "@/lib/agent-state";
 import {approveAgentCard,studioGenerate} from "@/lib/agent-actions";
 import {inspectPhoto,putObject} from "@/lib/storage";
-import {quoteBatch,submitBatch} from "@/lib/image-packs";
+import {submitImmediateBatch} from "@/lib/image-packs";
 import {logStudioReadError} from "@/lib/server-read-error";
 import {proposeVisualPlan} from "@/lib/visual-planning";
 import {expansionSchema} from "@/lib/expansion-rules";
@@ -19,7 +19,7 @@ import {retryDirectImage} from "@/lib/direct-image-generation";
 const compatibleEdit=(v:{appearanceChange?:unknown;references?:unknown;maskAssetId?:unknown;expansion?:unknown})=>!v.appearanceChange||(!v.references&&!v.maskAssetId&&!v.expansion);
 export const runtime="nodejs";export const maxDuration=300;
 type Ctx={params:Promise<{id:string}>};
-export async function GET(request:Request,context:Ctx){try{const user=await studioUser(request);return NextResponse.json(await studioSnapshot((await context.params).id,user.id));}catch(e){logStudioReadError(request,e);return studioError(e,"读取工作台失败，请检查服务后刷新");}}
+export async function GET(request:Request,context:Ctx){try{const user=await studioUser(request);return NextResponse.json(await studioSnapshot((await context.params).id,user.id,request.headers.get("x-studio-history")==="latest"));}catch(e){logStudioReadError(request,e);return studioError(e,"读取工作台失败，请检查服务后刷新");}}
 export async function POST(request:Request,context:Ctx){
  try{
  const user=await studioUser(request,true),productId=(await context.params).id;
@@ -55,7 +55,7 @@ export async function POST(request:Request,context:Ctx){
  }else if(body.action==="retry"){
  const directJobId=z.string().parse(data.jobId),directJob=await db.generationJob.findFirst({where:{id:directJobId,productId},select:{input:true,logicalModel:true}});
  if(directJob?.logicalModel==="edit"||(directJob?.input as Record<string,unknown>|undefined)?.generationMode==="direct")return NextResponse.json(await retryDirectImage(user.id,productId,directJobId,z.string().uuid().parse(data.requestKey)));
- const jobId=z.string().parse(data.jobId),quote=await quoteBatch(user.id,productId,{retryJobId:jobId});if(!session.confirmedProfileId||!session.confirmedPack)throw new StudioError("档案或方案已变化，请重新确认后再试",409);return NextResponse.json({batchId:await submitBatch(user.id,productId,{retryJobId:jobId},quote.fingerprint,z.string().uuid().parse(data.requestKey),session.id)});
+ return NextResponse.json(await submitImmediateBatch(user.id,productId,{retryJobId:directJobId},z.string().uuid().parse(data.requestKey),session.id));
  }else throw new StudioError("不支持此操作，请刷新工作台",400);
  return NextResponse.json(await studioSnapshot(productId,user.id));
  }catch(e){return studioError(e,"操作未完成，已执行记录保留；请刷新核对后重试");}

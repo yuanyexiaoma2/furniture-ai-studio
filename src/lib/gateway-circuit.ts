@@ -5,12 +5,16 @@ import { circuitFailure, emptyCircuit, type CircuitStore } from "./gateway-route
 import { gatewayKey, type GatewayName } from "./gateway-error";
 
 function credentialHash(provider: GatewayName) { return createHash("sha256").update(gatewayKey(provider) ?? "").digest("hex"); }
-export async function gatewayCircuitState(provider: GatewayName) {
-  const state = await db.gatewayCircuit.findUnique({ where: { provider } });
+export async function gatewayCircuitState(provider: GatewayName,client:Pick<typeof db,"gatewayCircuit">=db) {
+  const state = await client.gatewayCircuit.findUnique({ where: { provider } });
   return state?.credentialHash === credentialHash(provider) ? state : null;
 }
+export async function gatewayCircuitOpen(provider:GatewayName,client:Pick<typeof db,"gatewayCircuit">=db) {
+  const state=await gatewayCircuitState(provider,client);
+  return Boolean(state?.openUntil && state.openUntil.getTime()>Date.now());
+}
 export const databaseCircuit: CircuitStore = {
-  async isOpen(provider) { const state = await gatewayCircuitState(provider); return Boolean(state?.openUntil && state.openUntil.getTime() > Date.now()); },
+  isOpen:gatewayCircuitOpen,
   async success(provider) { await change(provider, false); },
   async failure(provider) { await change(provider, true); },
 };

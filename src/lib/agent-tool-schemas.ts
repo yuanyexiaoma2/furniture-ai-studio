@@ -27,7 +27,7 @@ export const toolDescriptions: Record<AgentToolName, string> = {
   web_search:"通过当前智能体联网搜索用户评论痛点、品类关键词和风格趋势，带可核验来源；只作低权重补充参考，不替代竞品参考图，不覆盖产品身份。",
   read_product_materials: "新商品识别、资料变化或确需复核事实时，读取当前 SKU 的商品资料、实拍清单和档案。已有档案的普通追加场景、改图、查看成图不需要再次读取全文。",
   set_image_roles:"记录当前对话图片用途：product是产品实拍；reference只参考purpose写明的光线、构图、场景、色调、道具等。新参考默认mode=prompt_only：给策划看图反推并适配产品，生图不传该图；明确要求直接传参考图时mode=image。必须先看图和理解用户要求，无法区分或不知道参考什么时仅用一句话追问，不调用ask_user创建卡片。已有生成候选作为编辑源图无需分类。",
-  view_images: "查看当前 SKU 指定图片。用户要求检查成图时传选中的生成图ID，不传classifications，已有冻结方案和可用实拍会随本次查看做对照。分类新资料时classifications.documentId须逐字使用documents[].documentId，不可用Asset图片ID；已有实拍无文档时不传分类。",
+  view_images: "仅查看 productMemory.missingImageIds 中的新产品图、用户明确要求复核的图片或待检查成图。用户要求检查成图时传选中的生成图ID，不传classifications，已有冻结方案和可用实拍会随本次查看做对照。分类新资料时classifications.documentId须逐字使用documents[].documentId，不可用Asset图片ID；已有实拍无文档时不传分类。",
   update_profile_draft: "更新草稿字段。优先将read_product_materials.sourceReferences短编号(P、D1、I1、M1等)写入来源id；服务器精确映射到真实ID。禁止猜测长ID。每字段有 value/status/sources/conflicts；矛盾列出来源并标推测，不能写正式版本。美工亲自确认的信息才 confirmed。",
   ask_user: "展示最多 3 个结构化问题，尽量提供选项，只问图片和材料无法确定的问题；随后等待美工回答。",
   request_profile_confirmation: "展示可编辑的产品理解确认卡；正式档案和身份特征仅由美工确认后写入。",

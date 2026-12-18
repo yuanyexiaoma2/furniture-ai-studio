@@ -102,6 +102,18 @@ test("备用未配置时保留原失败原因，并准确标明实际网关", as
   await assert.rejects(routeCall({ logical: "scene-main", candidates, circuit: s.circuit, configured: p => p === "zenmux", hooks: s.hooks, async call() { throw new GatewayError("zenmux", "返回内容中没有图片"); } }), e => e instanceof GatewayError && e.provider === "zenmux" && /没有图片/.test(e.message));
   await assert.rejects(routeCall({ logical: "scene-main", candidates, circuit: s.circuit, configured: p => p === "kie", excluded: ["kie:nano-banana-2-1"], previousErrors: ["KIE：内容被拦截"], hooks: s.hooks, call: async () => "不应该调用" }), /内容被拦截/);
 });
+test("参数、余额和审核错误不会把后续正常请求送往备用线路",async()=>{
+ const s=setup();
+ const run=(status:number)=>routeCall({logical:"scene-main",candidates:[...candidates].reverse(),circuit:s.circuit,configured:()=>true,hooks:s.hooks,call:async c=>{
+   s.calls.push(c.provider);
+   if(status!==200)throw new GatewayError(c.provider,"业务拒绝",status);
+   return "ok";
+ }});
+ for(const status of [400,402,422])await assert.rejects(run(status));
+ assert.equal(s.states.kie.consecutiveFailures,0);
+ assert.equal((await run(200)).candidate.provider,"kie");
+ assert.deepEqual(s.calls,["kie","kie","kie","kie"]);
+});
 test("网关熔断：5 分钟内连续 3 次失败，3 分钟后恢复；过期失败窗口重置", async () => {
   const s = setup();
   const run = () => routeCall({ logical: "scene-main", candidates, circuit: s.circuit, configured: () => true, hooks: s.hooks, now: s.now, async call(c) { s.calls.push(c.provider); if (c.provider === "zenmux") throw new GatewayError("zenmux", "暂时失败"); return "ok"; } });

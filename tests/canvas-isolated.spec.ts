@@ -1,8 +1,7 @@
 import {test,expect} from "@playwright/test";
 import {build} from "esbuild";
 import {createServer,type Server} from "node:http";
-import {readFileSync,readdirSync} from "node:fs";
-import {resolve} from "node:path";
+import {creativeStyles} from "./fixtures/creative-styles";
 import sharp from "sharp";
 import {fixture} from "./fixtures/visual-plan";
 import {bindPlanningReferences} from "../src/lib/visual-plan-rules";
@@ -15,7 +14,7 @@ test.beforeAll(async()=>{
   b.onResolve({filter:/^next\/(navigation|link|dynamic)$/},args=>({path:args.path,namespace:"test-next"}));
   b.onLoad({filter:/.*/,namespace:"test-next"},args=>({resolveDir:process.cwd(),loader:"tsx",contents:args.path.endsWith("navigation")?`import {useMemo} from 'react';const router={push:(url)=>{location.href=url},replace:(url)=>{location.href=url},refresh:()=>{}};export const useRouter=()=>router;export const useSearchParams=()=>useMemo(()=>new URLSearchParams(location.search),[]);export const usePathname=()=>location.pathname;`:args.path.endsWith("link")?`import React from 'react';export default function Link({children,...props}){return <a {...props}>{children}</a>}`:`import React,{lazy,Suspense} from 'react';export default function dynamic(load){const C=lazy(load);return props=><Suspense fallback={null}><C {...props}/></Suspense>}`}));
  }}]});
- const chunks=resolve(".next/static/chunks"),css=readdirSync(chunks).filter(f=>f.endsWith(".css")).map(f=>readFileSync(resolve(chunks,f),"utf8")).join("\n");
+ const css=creativeStyles();
  // 与真实 Next 页面一致使用 UTF-8，避免中文 aria-label 的 CSS 选择器被错误解码。
  server=createServer((req,res)=>{if(req.url==="/bundle.js"){res.setHeader("Content-Type","text/javascript; charset=utf-8");res.end(result.outputFiles[0].contents);}else if(req.url==="/style.css"){res.setHeader("Content-Type","text/css; charset=utf-8");res.end(css);}else{res.setHeader("Content-Type","text/html; charset=utf-8");res.end('<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/style.css"></head><body><div id="root"></div><script src="/bundle.js"></script></body></html>');}});
  await new Promise<void>(done=>server.listen(0,"127.0.0.1",done));const address=server.address();if(!address||typeof address==="string")throw Error("测试服务器未启动");origin=`http://127.0.0.1:${address.port}`;
@@ -91,18 +90,20 @@ test("真实工作台组件：引用、修改对象、版本比较、布局撤�
  await page.getByLabel("颜色材质参考",{exact:true}).selectOption("style-local");await page.getByLabel("目标颜色和材质",{exact:true}).fill("深胡桃木台面、哑光黑框架");await page.getByRole("button",{name:"生成同款新配色",exact:true}).click();
  await expect.poll(()=>edits.length).toBe(2);expect(edits[1].appearanceChange).toEqual({referenceAssetId:"style-local",description:"深胡桃木台面、哑光黑框架",environment:"keep"});
  await page.getByRole("button",{name:"收藏",exact:true}).click();await page.getByLabel("模板名称",{exact:true}).fill("玄关右侧留白");await page.getByRole("button",{name:"保存到模板库",exact:true}).click();await expect.poll(()=>saved.length).toBe(1);
- await page.getByRole("button",{name:"模板库",exact:true}).click();await expect(page.getByRole("dialog",{name:"模板库",exact:true})).toContainText("玄关右侧留白");await page.getByRole("button",{name:"使用模板",exact:true}).click();await page.getByRole("button",{name:"交给搭档适配",exact:true}).click();await expect.poll(()=>reused).toBe(true);await expect(page.getByLabel("本次引用图片")).toContainText("场景参考");await page.getByLabel("取消引用 场景参考 2",{exact:true}).click();
+ await page.getByRole("button",{name:"精细操作",exact:true}).click();
+ await page.getByRole("button",{name:"模板库",exact:true}).click();await expect(page.getByRole("dialog",{name:"模板库",exact:true})).toContainText("玄关右侧留白");await page.getByRole("button",{name:"使用模板",exact:true}).click();await page.getByRole("button",{name:"交给搭档适配",exact:true}).click();await expect.poll(()=>reused).toBe(true);await expect(page.getByLabel("本次引用图片")).toContainText("参考陈列");await page.getByLabel("取消引用 参考陈列 2",{exact:true}).click();
  await page.getByRole("button",{name:"更多图片操作",exact:true}).click();await page.getByRole("button",{name:"从画布隐藏",exact:true}).click();await expect(first).toHaveCount(0);await expect(page.getByLabel("本次引用图片")).toHaveCount(0);
  await expect.poll(()=>layout.hiddenIds).toContain("result-0");
  await page.getByLabel("图片版本",{exact:true}).click();await page.locator(".p-canvas-version").filter({hasText:"版本 1"}).click();await expect(first).toBeVisible();await page.getByRole("button",{name:"收起",exact:true}).click();
  await page.getByRole("button",{name:"设为终稿",exact:true}).click();await expect(page.getByRole("button",{name:"当前终稿",exact:true})).toBeDisabled();
  await page.getByRole("button",{name:"整理画布",exact:true}).click();await expect(page.getByLabel("撤销布局（Ctrl + Z）")).toBeEnabled();
  await page.getByLabel("撤销布局（Ctrl + Z）").click();await expect(page.getByLabel("重做布局（Ctrl + Shift + Z）")).toBeEnabled();
- await page.getByLabel("图位与资料",{exact:true}).click();await page.getByRole("button",{name:"场景参考 2",exact:true}).click();await page.getByRole("button",{name:"收起",exact:true}).click();
+ await page.getByLabel("图位与资料",{exact:true}).click();await page.getByRole("button",{name:"参考陈列 2",exact:true}).click();await page.getByRole("button",{name:"收起",exact:true}).click();
  await expect(page.getByRole("button",{name:"围绕这张图聊",exact:true})).toBeVisible();await expect(page.getByRole("button",{name:"设为终稿",exact:true})).toHaveCount(0);
  await page.getByRole("button",{name:"取消选择",exact:true}).click();
  await page.setViewportSize({width:1100,height:800});await page.getByRole("button",{name:"暗色主题",exact:true}).click();await expect(page.locator("html")).toHaveClass(/dark/);await page.getByLabel("图片版本",{exact:true}).click();await expect(page.locator(".p-canvas-version").first()).toBeVisible();await page.getByRole("button",{name:"收起",exact:true}).click();
  snapshot.agent.session.confirmedPack=true;await page.reload();await expect(page.getByText("布局已保存",{exact:true})).toBeAttached();
+ await page.getByRole("button",{name:"精细操作",exact:true}).click();
  await page.getByRole("button",{name:"生图模型",exact:true}).click();await expect(page.locator(".p-model-image")).not.toContainText(/\$/);await page.keyboard.press("Escape");await expect(page.locator(".p-model-image")).toHaveCount(0);await expect(page.locator(".p-chat-session-cost")).toContainText("本次创作");
  // 缩窄对话后，输入控件仍全部可点；画布与聊天栏不重叠，底部工具分层排列。
  for(const width of [1440,1100,820]){
@@ -134,8 +135,9 @@ test("真实工作台组件：引用、修改对象、版本比较、布局撤�
  snapshot.agent.session.mode="manual";
  snapshot.pack.slots.push({...snapshot.pack.slots[0],id:"waiting-slot",name:"待生成图位",finalAssetId:null,jobs:[]});
  await page.reload();await expect(page.getByText("布局已保存",{exact:true})).toBeAttached();
+ await page.getByRole("button",{name:"精细操作",exact:true}).click();
  await page.getByRole("button",{name:/^再生成候选/}).click();await expect(page.getByRole("button",{name:"只生成当前图位",exact:true})).toBeVisible();await expect(page.getByRole("button",{name:/^再生成候选/})).toHaveCount(0);
- await page.getByRole("button",{name:"只生成当前图位",exact:true}).click();await expect.poll(()=>generations.at(-1)?.scope).toBe("current");await expect(page.getByRole("button",{name:/^再生成候选/})).toBeEnabled();
+ await page.getByRole("button",{name:"只生成当前图位",exact:true}).click();await expect.poll(()=>generations.at(-1)?.scope).toBe("current");await page.getByRole("button",{name:"精细操作",exact:true}).click();await expect(page.getByRole("button",{name:/^再生成候选/})).toBeEnabled();
  await page.getByRole("button",{name:/^再生成候选/}).click();await page.getByRole("button",{name:"切回整套",exact:true}).click();await expect.poll(()=>generations.at(-1)?.scope).toBe("batch");expect(JSON.stringify(submitted)).toBe(agentBeforeGenerate);
  await page.setViewportSize({width:390,height:844});await page.getByRole("tab",{name:"画布",exact:true}).click();await expect(page.locator("#workspace-chat")).toBeHidden();await page.getByLabel("图片版本",{exact:true}).click();await expect(page.locator(".p-canvas-version").first()).toBeVisible();await page.getByRole("button",{name:"收起",exact:true}).click();await page.getByRole("tab",{name:"对话",exact:true}).click();await expect(page.getByLabel("工作台创作要求")).toBeVisible();
  await page.setViewportSize({width:1100,height:800});
@@ -143,12 +145,17 @@ test("真实工作台组件：引用、修改对象、版本比较、布局撤�
  const plan={...structuredClone(fixture),conversationImages:[{...reference,role:"reference" as const}],identityLock:{...fixture.identityLock,referenceAssetIds:["photo-local"]},slots:bindPlanningReferences([{...fixture.slots[0],references:[reference]}],[{...reference,role:"reference"}])};
  snapshot.agent.cards=[{id:"plan-local",kind:"pack",status:"pending",data:{visualPlan:plan}}];
  await page.reload();await expect(page.getByText("布局已保存",{exact:true})).toBeAttached();
+ await page.locator("#workspace-card-plan-local summary").first().click();
  await expect(page.getByAltText("产品身份实拍 1")).toBeAttached();await expect(page.getByRole("button",{name:"采用这套方案",exact:true})).toBeEnabled();
  await page.getByRole("button",{name:"环境自由配色",exact:true}).click();await expect(page.getByLabel("门厅 环境色调",{exact:true})).toHaveValue(/产品颜色保持实拍/);
  await page.getByLabel("门厅 陈列",{exact:true}).fill("托盘放右后方，左侧留白，不挡把手");
+ const review=page.locator("#workspace-card-plan-local summary").first();
+ await review.click();await expect(page.getByLabel("门厅 陈列",{exact:true})).toBeHidden();
+ await review.click();await expect(page.getByLabel("门厅 陈列",{exact:true})).toHaveValue("托盘放右后方，左侧留白，不挡把手");
  await page.getByRole("button",{name:"放大门厅参考图1",exact:true}).click();await expect(page.getByRole("dialog")).toBeVisible();await page.getByRole("dialog").getByRole("button",{name:"关闭",exact:true}).click();
  await page.getByRole("button",{name:"借鉴氛围",exact:true}).click();await expect(page.getByRole("button",{name:"采用这套方案",exact:true})).toBeDisabled();await page.getByRole("button",{name:"按意见重写",exact:true}).click();
- await expect.poll(()=>rewritten?.feedback).toContain("托盘放右后方");expect(rewritten?.feedback).toContain("只借鉴整体氛围");
+ await expect.poll(()=>rewritten?.slots).toEqual(expect.arrayContaining([expect.objectContaining({display:expect.stringContaining("托盘放右后方"),references:expect.arrayContaining([expect.objectContaining({purpose:expect.stringContaining("只借鉴整体氛围")})])})]));
+ expect(rewritten?.feedback).toContain("重新适配");
  const agentBefore=JSON.stringify(submitted);
  await page.getByRole("button",{name:"单张生图",exact:true}).click();
  await expect(page.locator(".ws-edit-footer")).not.toContainText(/预估|预计|\$/);
@@ -162,7 +169,7 @@ test("真实工作台组件：引用、修改对象、版本比较、布局撤�
  await expect(page.locator('[data-picture="direct-result"]')).toBeAttached();
  const attempts=directRequests.filter(r=>r.action==="submit");expect(attempts).toHaveLength(2);expect(attempts[0].requestKey).toBe(attempts[1].requestKey);expect(attempts[0].selection.referenceAssetIds).toEqual([]);
  await page.getByRole("button",{name:"单张生图",exact:true}).click();
- await page.getByRole("checkbox",{name:"参考 场景参考 2",exact:true}).check();
+ await page.getByRole("checkbox",{name:"参考 参考陈列 2",exact:true}).check();
  await page.getByRole("button",{name:"生成一张",exact:true}).click();await expect(page.getByRole("dialog")).toHaveCount(0);
  expect(directRequests.filter(r=>r.action==="submit").at(-1)?.selection.referenceAssetIds).toEqual(["style-local"]);
  expect(JSON.stringify(submitted)).toBe(agentBefore);

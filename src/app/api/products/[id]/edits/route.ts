@@ -10,7 +10,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     const parsed = editSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) throw new StudioError(parsed.error.issues[0]?.message || "编辑参数无效");
     const { editIntent, aspectRatio, resolution, sourceJobId, sourceAssetId } = parsed.data;
-    const jobId = await createEditJob(user.id, (await context.params).id, editIntent, aspectRatio, resolution, { sourceJobId, sourceAssetId });
+    const jobId = await createEditJob(user.id, (await context.params).id, editIntent, aspectRatio, resolution, { sourceJobId, sourceAssetId }, parsed.data.requestKey);
     return NextResponse.json({ jobId }, { status: 202 });
   } catch (error) { return studioError(error, "编辑任务创建失败，请稍后重试"); }
 }

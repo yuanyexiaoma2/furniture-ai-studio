@@ -10,12 +10,13 @@ import { StudioError } from "./studio-error";
 import { json } from "./agent-state";
 import { profileSchema, understanding,emptyProfile } from "./profile-rules";
 import {confirmVisualPlan,planToProposal} from "./visual-planning";
+import {lockCompetitorInputs} from "./visual-reference";
 import {visualIdentityInputs} from "./visual-identity";
 import {visualPlanSchema,patternSchema,composeIdentityLock,visualPlanDiff} from "./visual-plan-rules";
 import {writeProductReviewSafely} from "./visual-review";
 import { confirmProfile } from "./product-profile";
 import { proposalSchema, agentToolSchemas } from "./agent-tool-schemas";
-import {currentEditReferences,requireResolvedImages} from "./conversation-images";
+import {currentEditReferences,isDirectEditSource} from "./conversation-images";
 import {conversationImages,type SlotReference} from "./generation-references";
 import {currentGenerationSlot,validateQuestionAnswers} from "./interaction-rules";
 import { slotSchema } from "./pack-rules";
@@ -23,6 +24,8 @@ import type { Prisma } from "@/generated/prisma/client";
 export type PaidAction = { operation: "generate_slot"; slotId: string; count: number } | { operation: "generate_batch" } | { operation: "edit_image"; assetId: string; instruction: string;references?:SlotReference[] };
 async function validGeneration(sessionId: string, action: PaidAction) {
   const session = await db.agentSession.findUniqueOrThrow({ where: { id: sessionId } });
+  // 独立生图沿用已冻结的源图输入，与工作台直接修改的约束一致。
+  if(action.operation==="edit_image"&&await isDirectEditSource(sessionId,action.assetId))return session;
   if (!session.confirmedProfileId || !session.confirmedPack) throw new StudioError("请先在卡片上确认产品档案和图包方案", 409);
   if (session.mode === "manual" && action.operation === "generate_batch") throw new StudioError("手动模式每次只推进一个图位，请切换快速模式或选择当前图位", 409);
   if (action.operation === "generate_slot") {
@@ -36,11 +39,11 @@ async function validGeneration(sessionId: string, action: PaidAction) {
 export async function prepareAgentEdit(tx: Prisma.TransactionClient, productId: string, action: Extract<PaidAction, { operation: "edit_image" }>,settings:StudioSettings={}) {
   const job = await tx.generationJob.findFirst({ where: { productId, status: "success", resultAssetIds: { array_contains: [action.assetId] } }, include: { slot: true } });
   if (!job?.slot || job.slot.deletedAt || !await tx.imagePack.findFirst({ where: { id: job.slot.packId, isCurrent: true, productId } })) throw new StudioError("请选择当前图包的有效候选图", 404);
-  const candidate = settings.imageId?await selectedCandidate("image",settings):await configuredCandidate("edit"), prepared = await prepareEditInput(tx, productId, action.instruction, job.slot.aspectRatio as "1:1", settings.resolution === "4K" ? "4K" : settings.resolution === "1K" ? "1K" : "2K", { sourceJobId: job.id, sourceAssetId: action.assetId }, candidate,[],action.references);
+  const candidate = settings.imageId?await selectedCandidate("image",settings,tx):await configuredCandidate("edit",tx), prepared = await prepareEditInput(tx, productId, action.instruction, job.slot.aspectRatio as "1:1", settings.resolution === "4K" ? "4K" : settings.resolution === "1K" ? "1K" : "2K", { sourceJobId: job.id, sourceAssetId: action.assetId }, candidate,[],action.references);
   return { ...prepared,input:{...prepared.input,...(settings.imageId?{selectedCandidate:JSON.parse(JSON.stringify(candidate))}:{})},slotId: job.slot.id, fingerprint: createHash("sha256").update(JSON.stringify({ ...prepared, candidate, slotId: job.slot.id })).digest("hex") };
 }
 export async function quoteAgentAction(sessionId: string, action: PaidAction) {
-  const session = await validGeneration(sessionId, action), profile = profileSchema.parse(session.profileDraft), risk = understanding(profile);
+  const session = await validGeneration(sessionId, action), profile = profileSchema.safeParse(session.profileDraft).data??emptyProfile(), risk = understanding(profile);
   if (action.operation !== "edit_image") {
     const selection = action.operation === "generate_slot" ? { slotId: action.slotId, count: action.count } : {};
     const quote = await quoteBatch(session.createdById, session.productId, selection);
@@ -53,7 +56,6 @@ export async function submitAgentAction(sessionId:string,action:PaidAction,reque
  const session=await validGeneration(sessionId,action);
  if(action.operation==="edit_image")action={...action,references:await currentEditReferences(sessionId,action.assetId,action.references)};
  if(action.operation!=="edit_image"){
-  await requireResolvedImages(sessionId);
   const result=await submitImmediateBatch(session.createdById,session.productId,action.operation==="generate_slot"?{slotId:action.slotId,count:action.count}:{},requestKey,sessionId);
   return {...result,instruction:"已提交生成，等待任务结果；不要重复提交同一要求。"};
  }
@@ -112,6 +114,7 @@ export async function approveAgentCard(sessionId: string, cardId: string, change
   if (automatic) throw new StudioError("该卡片必须人工确认", 403);
   const confirmedResult=await db.$transaction(async tx => {
     await tx.$queryRaw`SELECT id FROM "AgentSession" WHERE id=${sessionId} FOR UPDATE`;
+    if(card.kind==="pack")await lockCompetitorInputs(tx,session.productId,typeof raw.competitorRevision==="string"?raw.competitorRevision:undefined);
     const current = await tx.agentCard.findUniqueOrThrow({ where: { id: cardId } }); if (current.status === "executed") return current.result;
     if (current.status !== "pending") throw new StudioError("确认卡已取消", 409);
     let result: unknown;
@@ -169,6 +172,7 @@ export async function approveAgentCard(sessionId: string, cardId: string, change
       const asset = await tx.asset.findFirst({ where: { id: selection.assetId, productId: session.productId, deletedAt: null } }), job = await tx.generationJob.findFirst({ where: { productId: session.productId, slotId: selection.slotId, status: "success", resultAssetIds: { array_contains: [selection.assetId] } } });
       const slot = await tx.imageSlot.findFirst({ where: { id: selection.slotId, deletedAt: null, pack: { productId: session.productId, isCurrent: true } } });
       if (!asset || !job || !slot) throw new StudioError("候选图或图位已失效，请重新选择", 409);
+      await tx.imagePack.update({where:{id:slot.packId},data:{updatedAt:new Date()}});
       await tx.imageSlot.update({ where: { id: selection.slotId }, data: { finalAssetId: selection.assetId } }); result = { finalAssetId: selection.assetId };
     } else if(card.kind==="library_case"){
       const entries=(raw.entries as unknown[]).map(e=>patternSchema.parse(e));

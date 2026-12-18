@@ -17,6 +17,12 @@ export type GenerationSlot={id:string;method:string;goal:string;finalAssetId:str
 export function currentGenerationSlot<T extends GenerationSlot>(slots:T[],confirmedPlanId?:string|null){
  return slots.find(s=>s.method==="ai_scene"&&!!s.goal.trim()&&!s.finalAssetId&&(!confirmedPlanId||(s.visualPlan as {confirmationCardId?:string}|null)?.confirmationCardId===confirmedPlanId));
 }
+export function assertBatchConfirmation(session:{confirmedProfileId:string|null;confirmedPack:boolean;mode:string},slots:GenerationSlot[],confirmedPlanId:string|null,slotId?:string){
+ if(!session.confirmedProfileId||!session.confirmedPack)throw new StudioError("请先在卡片上确认产品档案和图包方案",409);
+ if(session.mode!=="manual")return;
+ if(!slotId)throw new StudioError("手动模式每次只推进一个图位，请切换快速模式或选择当前图位",409);
+ if(currentGenerationSlot(slots,confirmedPlanId)?.id!==slotId)throw new StudioError("请先挑好当前图位的终稿，再推进下一个图位",409);
+}
 export function imageCostLabel(data:{costUsd?:number|null;reservedUsd?:number;costEstimated?:boolean}){
  if(data.costUsd!=null)return `${data.costEstimated?"预估":"实际"} $${data.costUsd.toFixed(4)}`;
  return data.reservedUsd!=null?`预估 $${data.reservedUsd.toFixed(4)} · 待回填`:"费用待回填";

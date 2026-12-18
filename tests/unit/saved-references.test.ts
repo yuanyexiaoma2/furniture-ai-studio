@@ -10,7 +10,7 @@ test("收藏保存真实生成快照、重复保存更新同一条记录，并�
  const io={db:{
   asset:{findFirst:async()=>({id:"result",productId:"old"})},
   generationJob:{findFirst:async()=>completed?{id:"job",model:"mock-image",input:{prompt:"旧产品的提示词",visualPlan:{slot:{scene:"窗边"}},referenceUsage:[{assetId:"photo",role:"product",purpose:"产品"}],promptReferences:[{assetId:"style",purpose:"道具",mode:"prompt_only"}],resolution:"2K",selectedCandidate:{apiKey:"must-not-save"}}}:null},
-  studioLibraryEntry:{upsert:async({create,update,where}:{create:Record<string,unknown>;update:Record<string,unknown>;where:{id:string}})=>{records.set(where.id,records.has(where.id)?{...records.get(where.id),...update}:create);return records.get(where.id);},findMany:async()=>[...records.values()]}
+  studioLibraryEntry:{findUnique:async()=>null,upsert:async({create,update,where}:{create:Record<string,unknown>;update:Record<string,unknown>;where:{id:string}})=>{records.set(where.id,records.has(where.id)?{...records.get(where.id),...update}:create);return records.get(where.id);},findMany:async()=>[...records.values()]}
  }} as unknown as IO;
  const first=await saveReference("user-a",{productId:"old",assetId:"result",name:"窗边",purpose:"参考摆放"},io);
  const next=await saveReference("user-a",{productId:"old",assetId:"result",name:"窗边新版",purpose:"参考光线"},io);
@@ -25,13 +25,13 @@ test("复用收藏把参考复制到当前产品，保留现有用途并阻止�
  let existing:unknown=null,copies=0,message:unknown,settings:unknown,available=true;
  const session={id:"current-session",settings:{resolution:"4K",conversationImages:[{assetId:"existing",role:"reference",purpose:"现有参考",mode:"image"}]}};
  const tx={
-  $queryRaw:async()=>[],
+  $queryRaw:async()=>[],$executeRaw:async()=>0,studioLibraryEntry:{findUnique:async()=>null},
   asset:{upsert:async({create}:{create:unknown})=>{existing=create;}},
   agentSession:{findUniqueOrThrow:async()=>session,update:async({data}:{data:unknown})=>{settings=data;}},
   chatMessage:{upsert:async(input:unknown)=>{message=input;}},
  };
  const io={db:{
-  studioLibraryEntry:{findFirst:async()=>({id:"saved",data:saved})},
+  studioLibraryEntry:{findUnique:async()=>null,findFirst:async()=>({id:"saved",data:saved})},
   asset:{findFirst:async()=>available?{id:"result",productId:"old",storageKey:"old/result",width:100,height:100}:null,findUnique:async()=>existing},
   $transaction:async(fn:(value:typeof tx)=>Promise<unknown>)=>fn(tx)
  },session:async()=>session,storage:{read:async()=>({bytes:Buffer.from("local fixture"),mime:"image/png"}),write:async()=>{copies++;}}} as unknown as IO;

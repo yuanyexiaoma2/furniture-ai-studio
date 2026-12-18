@@ -47,7 +47,7 @@ export async function routeCall<T>(options: {
       const failure = gatewayException(candidate.provider, error);
       uncertain ||= failure.uncertain;
       await options.hooks.failure(id, failure, now() - start);
-      await options.circuit.failure(candidate.provider);
+      if (switchableGatewayFailure(failure)) await options.circuit.failure(candidate.provider);
       failures.push(failure.message);
       if (!switchableGatewayFailure(failure)) throw new GatewayError(candidate.provider, `${failure.message}；该错误未自动切换${fallback ? '（本次已尝试备用线路）' : ''}`, failure.status, false, uncertain);
       fallback = true; continue;

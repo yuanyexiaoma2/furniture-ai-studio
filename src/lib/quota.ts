@@ -2,7 +2,7 @@ import "server-only";
 import type { Prisma } from "@/generated/prisma/client";
 import { db } from "./db";
 import { candidatesFor, gatewayConfigured } from "./gateway-router";
-import { databaseCircuit } from "./gateway-circuit";
+import { gatewayCircuitOpen } from "./gateway-circuit";
 import { StudioError } from "./studio-error";
 import type { LogicalModel } from "./models.config";
 import { quotaShortage } from "./quota-math";
@@ -21,8 +21,8 @@ export async function monthlySpendUsd(client: Prisma.TransactionClient | typeof 
   ) totals`;
   return Number(row.amount);
 }
-export async function configuredCandidate(logical: LogicalModel) {
-  for (const candidate of candidatesFor(logical)) if (gatewayConfigured(candidate.provider) && !await databaseCircuit.isOpen(candidate.provider)) return candidate;
+export async function configuredCandidate(logical: LogicalModel,client:Pick<typeof db,"gatewayCircuit">=db) {
+  for (const candidate of candidatesFor(logical)) if (gatewayConfigured(candidate.provider) && !await gatewayCircuitOpen(candidate.provider,client)) return candidate;
   throw new StudioError("没有可用网关，可能未配置或暂时熔断，请稍后再试", 503);
 }
 export async function assertUsdQuota(tx: Prisma.TransactionClient, userId: string, estimate: number, exclude?: { jobId?: string; callId?: string }) {

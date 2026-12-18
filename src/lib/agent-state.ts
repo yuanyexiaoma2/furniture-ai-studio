@@ -15,24 +15,29 @@ export async function agentSession(productId: string, userId: string) {
     throw error;
   }
 }
-export async function agentSnapshot(productId: string, userId: string) {
+export async function agentSnapshot(productId: string, userId: string, latestPage=false) {
   const session = await agentSession(productId, userId);
   await recoverAgentCards(session.id);
   await db.agentCard.updateMany({where:{sessionId:session.id,kind:"cost",status:"pending"},data:{status:"cancelled"}});
   if(!session.runningAt||Date.now()-session.runningAt.getTime()>300000)await db.agentToolCall.updateMany({where:{sessionId:session.id,status:"running",createdAt:{lt:new Date(Date.now()-300000)}},data:{status:"failed",error:"上次处理已中断，请核对已保存结果后继续；没有自动重试",completedAt:new Date()}});
   const [messages, cards, documents, calls, jobs, tools] = await Promise.all([
-    db.chatMessage.findMany({ where: { sessionId: session.id }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
+    db.chatMessage.findMany({
+      where:{sessionId:session.id,...(latestPage?{role:{not:"tool" as const}}:{})},
+      orderBy:[{createdAt:latestPage?"desc":"asc"},{id:latestPage?"desc":"asc"}],
+      ...(latestPage?{take:50}:{})
+    }),
     db.agentCard.findMany({ where: { sessionId: session.id }, orderBy: { createdAt: "asc" } }),
     db.productDocument.findMany({ where: { productId }, orderBy: { createdAt: "asc" }, select: { id: true, filename: true, type: true, parseStatus: true, imageType: true, assetId: true, error: true } }),
     db.llmCall.findMany({ where: { sessionId: session.id }, select: { costUsd: true, reservedUsd: true, costEstimated: true, status: true } }),
     db.generationJob.findMany({ where: { sessionId: session.id }, select: { costUsd: true, reservedUsd: true, costEstimated: true, status: true } }),
-    db.agentToolCall.findMany({ where: { sessionId: session.id }, orderBy: { createdAt: "asc" } }),
+    db.agentToolCall.findMany({where:{sessionId:session.id},orderBy:[{createdAt:latestPage?"desc":"asc"},{id:latestPage?"desc":"asc"}],...(latestPage?{take:20}:{})}),
   ]);
   const latest=await db.productProfile.findFirst({where:{productId},orderBy:{version:"desc"}});
   const parsed = profileSchema.safeParse(session.profileDraft), saved=profileSchema.safeParse(latest?.data);
   const profile = parsed.success&&Object.values(parsed.data).some(f=>f.value.trim()) ? parsed.data : saved.success?saved.data:emptyProfile();
   const searches=await db.searchCall.findMany({where:{sessionId:session.id}});
   const cost = (rows: typeof calls) => rows.reduce((sum, r) => sum + Number(r.costUsd ?? (["pending", "running"].includes(r.status) ? r.reservedUsd : 0)), 0);
+  if(latestPage){messages.reverse();tools.reverse();}
   const visibleMessages=messages.map(message=>{
     if(!message.content||typeof message.content!=="object"||Array.isArray(message.content)||!("googleParts" in message.content))return message;
     const {googleParts,...content}=message.content;

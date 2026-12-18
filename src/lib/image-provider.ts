@@ -7,7 +7,7 @@ export type ImageInput = {
 };
 
 export type ImageResult =
-  | { status: "pending" }
+  | { status: "pending"; stage?: "waiting"|"queuing"|"generating" }
   | { status: "success"; urls: string[]; cost?: GatewayCost }
   | { status: "failed"; error: string; code?: number; referenceUnavailable?: boolean; cost?: GatewayCost };
 
@@ -24,9 +24,9 @@ export type TokenUsage = { inputTokens: number; outputTokens: number; totalToken
 export type GatewayCost = { amount: number; currency: "credits" | "USD"; estimated?: boolean };
 export type ImageGeneration =
   | { kind: "done"; images: Buffer[]; usage?: TokenUsage; cost?: GatewayCost; externalGenerationId?: string; requestInput?: Record<string, unknown> }
-  | { kind: "pending"; taskId: string; requestInput?: Record<string, unknown> };
+  | { kind: "pending"; stage?: "waiting"|"queuing"|"generating"; taskId: string; requestInput?: Record<string, unknown> };
 export interface ImageProvider {
   isConfigured(): boolean;
   generate(input: ImageRequest): Promise<ImageGeneration>;
-  poll?(taskId: string): Promise<ImageGeneration>;
+  poll?(taskId: string, onGenerated?: () => Promise<void>): Promise<ImageGeneration>;
 }

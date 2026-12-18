@@ -2,7 +2,7 @@ import "server-only";
 import {visualPlanSchema,visualSlotSchema,composeIdentityLock,composeVisualSlot,wrapImagePrompt,sanitizePrompt,referenceAdaptationChanged} from "./visual-plan-rules";
 import { fromPrisma } from "pg-boss";
 import { db } from "@/lib/db";
-import { getBoss, SUBMIT_QUEUE, workerIsReady, expireOverdueJobs, MAX_JOB_MS } from "@/lib/generation-queue";
+import { getBoss, SUBMIT_QUEUE, workerIsReady, MAX_JOB_MS } from "@/lib/generation-queue";
 import { IMAGE_DEFAULTS, sceneAspectRatios, sceneResolutions, type SceneAspectRatio, type SceneResolution } from "@/lib/models.config";
 import {validateImageSelection} from "./image-model-input";
 import {selectGenerationReferences,referencePurposePrompt,inheritedReferences,type SlotReference} from "./generation-references";
@@ -70,14 +70,24 @@ type EditSource = { sourceJobId?: string; sourceAssetId: string };
 export async function createSceneJob(userId: string, productId: string, sceneIntent: string, aspectRatio: SceneAspectRatio, resolution: SceneResolution = "2K",frozen?:unknown) {
   return createImageJob(userId, productId, sceneIntent, aspectRatio, resolution,undefined,frozen);
 }
-export async function createEditJob(userId: string, productId: string, editIntent: string, aspectRatio: SceneAspectRatio, resolution: SceneResolution, source: EditSource) {
-  return createImageJob(userId, productId, editIntent, aspectRatio, resolution, source);
+export async function createEditJob(userId: string, productId: string, editIntent: string, aspectRatio: SceneAspectRatio, resolution: SceneResolution, source: Required<EditSource>, requestKey?:string) {
+  if (requestKey) {
+    const replay=await lookupProductEdit(db,userId,productId,requestKey,source,editIntent,aspectRatio,resolution);
+    if(replay)return replay;
+  }
+  return createImageJob(userId, productId, editIntent, aspectRatio, resolution, source,undefined,requestKey);
 }
-async function createImageJob(userId: string, productId: string, intent: string, aspectRatio: SceneAspectRatio, resolution: SceneResolution, source?: EditSource,frozen?:unknown) {
+async function lookupProductEdit(client:Pick<Prisma.TransactionClient,"generationJob">,userId:string,productId:string,key:string,source:EditSource,intent:string,ratio:string,resolution:string){
+  const existing=await client.generationJob.findFirst({where:{createdById:userId,productId,input:{path:["productEditKey"],equals:key}},select:{id:true,input:true}});
+  if(!existing)return;
+  const input=existing.input as Record<string,unknown>;
+  if(input.sourceJobId!==source.sourceJobId||input.sourceAssetId!==source.sourceAssetId||input.editIntent!==intent||input.aspect_ratio!==ratio||input.resolution!==resolution)throw new StudioError("本次修改内容与提交编号不一致，请重新提交",409);
+  return existing.id;
+}
+async function createImageJob(userId: string, productId: string, intent: string, aspectRatio: SceneAspectRatio, resolution: SceneResolution, source?: Required<EditSource>,frozen?:unknown,requestKey?:string) {
   if (!sceneAspectRatios.includes(aspectRatio) || !sceneResolutions.includes(resolution)) throw new StudioError("不支持该比例或分辨率");
   if (!candidatesFor("scene-main").some(c => gatewayConfigured(c.provider))) throw new StudioError("没有已配置的生图网关，请管理员填写 API Key 并重启网页与 worker", 503);
   if (!await workerIsReady()) throw new StudioError("生图 worker 未启动或已离线，请运行 npm run worker 后重试", 503);
-  await expireOverdueJobs();
   const logicalModel = source ? "edit" : "scene-main";
   const candidate = await configuredCandidate(logicalModel);
   await getBoss();
@@ -91,9 +101,25 @@ async function createImageJob(userId: string, productId: string, intent: string,
       await assertUsdQuota(tx, userId, prepared.estimate);
       return enqueueImageJob(tx, { productId, logicalModel, createdById: userId, reservedUsd: prepared.estimate, input: prepared.input });
     }
+    if(requestKey){
+      const replay=await lookupProductEdit(tx,userId,productId,requestKey,source,intent,aspectRatio,resolution);
+      if(replay)return replay;
+    }
+    const session=await tx.agentSession.upsert({where:{productId_createdById:{productId,createdById:userId}},create:{productId,createdById:userId},update:{}});
     const prepared = await prepareEditInput(tx, productId, intent, aspectRatio, resolution, source, candidate);
+    const parent=await tx.generationJob.findUniqueOrThrow({where:{id:source.sourceJobId},include:{slot:{include:{pack:true}}}});
+    if(parent.slot&&(parent.slot.deletedAt||!parent.slot.pack.isCurrent||parent.slot.pack.productId!==productId))throw new StudioError("原图位已失效，请刷新后重试",409);
+    if(parent.slot?.visualPlan&&prepared.input.generationMode!=="direct"&&(!session.confirmedProfileId||!session.confirmedPack))throw new StudioError("请先确认产品档案和图包方案，再修改图片",409);
+    let slotId=parent.slotId;
+    if(!slotId){
+      // 早期单张结果没有图位，独立挂载新版本，保留历史任务和终稿。
+      const pack=await tx.imagePack.findFirst({where:{productId,isCurrent:true}})??await tx.imagePack.create({data:{productId}});
+      const last=await tx.imageSlot.aggregate({where:{packId:pack.id},_max:{order:true}});
+      const order=(last._max.order??0)+1;
+      slotId=(await tx.imageSlot.create({data:{packId:pack.id,order,name:"二次编辑 "+order,slotType:"scene",method:"manual_upload",candidateCount:1,goal:intent,aspectRatio}})).id;
+    }
     await assertUsdQuota(tx, userId, prepared.estimate);
-    return enqueueImageJob(tx, { productId, logicalModel, reservedUsd: prepared.estimate, createdById: userId, input: prepared.input });
+    return enqueueImageJob(tx, { productId, slotId, sessionId:session.id, logicalModel, reservedUsd: prepared.estimate, createdById: userId, input: {...prepared.input,...(requestKey?{productEditKey:requestKey}:{})} });
   }, { timeout: 15000 });
 }
 
@@ -142,7 +168,8 @@ export async function prepareEditInput(tx: Prisma.TransactionClient, productId: 
     if(styles.length>2||new Set(styles.map(r=>r.assetId)).size!==styles.length)throw new StudioError("每次修改最多使用两张不同参考图");
     const styleAssets=await tx.asset.findMany({where:{id:{in:styles.map(r=>r.assetId)},productId,type:{not:"mask"},...((referenceOverride||appearanceChange)?{deletedAt:null}:{})}});
     if(styleAssets.length!==styles.length)throw new StudioError("修改参考图已失效或不属于本产品，请重新选择",409);
-    const referenceSnapshot=direct?directReferenceSnapshot(candidate,[{assetId:originalAsset.id,role:"source",purpose:"待修改原图，只修改本次要求的内容"},...extra.map(a=>({assetId:a.id,role:"mask" as const,purpose:"修改蒙版，只修改白色区域"})),...orderedPhotos.map(a=>({assetId:a.id,role:"product" as const,purpose:appearance?"原产品实拍，只核对结构与比例，旧颜色不覆盖已指定的换色要求":"当前产品实拍，保持结构、比例、颜色和材质"})),...styles.map(r=>({assetId:r.assetId,role:"reference" as const,purpose:r.purpose}))]):selectGenerationReferences(candidate,orderedPhotos.map(a=>a.id),styles,originalAsset.id,extra[0]?.id);
+    const referenceSnapshot=direct?directReferenceSnapshot(candidate,[{assetId:originalAsset.id,role:"source",purpose:"待修改原图，只修改本次要求的内容"},...extra.map(a=>({assetId:a.id,role:"mask" as const,purpose:"修改蒙版，只修改白色区域"})),...orderedPhotos.map(a=>({assetId:a.id,role:"product" as const,purpose:appearance?"原产品实拍，只核对结构与比例，旧颜色不覆盖已指定的换色要求":"当前产品实拍，保持结构、比例、颜色和材质"})),...styles.filter(r=>r.mode!=="prompt_only").map(r=>({assetId:r.assetId,role:"reference" as const,purpose:r.purpose}))]):selectGenerationReferences(candidate,orderedPhotos.map(a=>a.id),styles,originalAsset.id,extra[0]?.id);
+    if(direct && styles.some(r=>r.mode==="prompt_only"))referenceSnapshot.promptReferences=styles.filter(r=>r.mode==="prompt_only");
     if(appearance?.referenceAssetId&&!referenceSnapshot.referenceAssetIds.includes(appearance.referenceAssetId))throw new StudioError("当前模型输入上限无法保留颜色材质参考，请选择支持更多图片的模型",409);
     const all=[originalAsset,...extra,...orderedPhotos,...styleAssets],references=referenceSnapshot.referenceAssetIds.map(id=>all.find(a=>a.id===id)!);
     const expansionInstruction=extent?`\n编辑源图已放在扩展画布中，四周白色新增区域需要延续背景。画布为${extent.width}×${extent.height}像素，原图左上角为(${extent.offsetX},${extent.offsetY})，原图区域为${originalAsset.width}×${originalAsset.height}像素。保持原图的位置、比例、产品和已有场景，只补全新增区域；白色边缘不是原场景。`:"";

@@ -1,8 +1,7 @@
 import {test,expect,type Page,type Request} from "@playwright/test";
 import {build} from "esbuild";
 import {createServer,type Server} from "node:http";
-import {readFileSync,readdirSync} from "node:fs";
-import {resolve} from "node:path";
+import {creativeStyles} from "./fixtures/creative-styles";
 import {models} from "../src/design-preview/mock/models";
 import {emptyProfile} from "../src/lib/profile-rules";
 let server:Server,origin:string;
@@ -11,7 +10,7 @@ test.beforeAll(async()=>{
  b.onResolve({filter:/^next\/(navigation|link|dynamic)$/},args=>({path:args.path,namespace:"test-next"}));
  b.onLoad({filter:/.*/,namespace:"test-next"},args=>({resolveDir:process.cwd(),loader:"tsx",contents:args.path.endsWith("navigation")?`import {useMemo} from 'react';const router={push:(url)=>{location.href=url},replace:(url)=>{location.href=url},refresh:()=>{}};export const useRouter=()=>router;export const useSearchParams=()=>useMemo(()=>new URLSearchParams(location.search),[]);export const usePathname=()=>location.pathname;`:args.path.endsWith("link")?`import React from 'react';export default function Link({children,...props}){return <a {...props}>{children}</a>}`:`import React,{lazy,Suspense} from 'react';export default function dynamic(load){const C=lazy(load);return props=><Suspense fallback={null}><C {...props}/></Suspense>}`}));
  }}]});
- const chunks=resolve(".next/static/chunks"),css=readdirSync(chunks).filter(f=>f.endsWith(".css")).map(f=>readFileSync(resolve(chunks,f),"utf8")).join("\n")+readFileSync("src/styles/creative/workspace.css","utf8");
+ const css=creativeStyles();
  server=createServer((req,res)=>{if(req.url==="/bundle.js"){res.setHeader("Content-Type","text/javascript; charset=utf-8");res.end(result.outputFiles[0].contents);}else if(req.url==="/style.css"){res.setHeader("Content-Type","text/css; charset=utf-8");res.end(css);}else{res.setHeader("Content-Type","text/html; charset=utf-8");res.end('<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/style.css"></head><body><div id="root"></div><script src="/bundle.js"></script></body></html>');}});
  await new Promise<void>(done=>server.listen(0,"127.0.0.1",done));const address=server.address();if(!address||typeof address==="string")throw Error("审查服务器未启动");origin=`http://127.0.0.1:${address.port}`;
 });
@@ -54,7 +53,9 @@ test("图片模板编辑、筛选、跨页面选择产品后直接生成，提�
 
 test("模板可取消直接传图；取消弹层不提交任务；Agent适配走另一入口",async({page})=>{
  const {calls,direct}=await fixture(page);await page.goto(origin+"/workspace?sku=review&template=saved-1");await page.getByRole("button",{name:"修改提示词直接生成",exact:true}).click();await page.getByLabel("参考 玄关自然光",{exact:true}).uncheck();await page.getByRole("button",{name:"生成一张",exact:true}).click();await expect.poll(()=>direct.length).toBe(2);expect(direct[1].selection.referenceAssetIds).toEqual([]);expect(direct[1].selection.productAssetIds).toEqual(["photo"]);
+ await page.getByRole("button",{name:"精细操作",exact:true}).click();
  await page.getByRole("button",{name:"模板库",exact:true}).click();await page.getByRole("button",{name:"使用模板",exact:true}).click();await page.getByRole("button",{name:"修改提示词直接生成",exact:true}).click();await page.locator(".ws-edit-footer").getByRole("button",{name:"关闭",exact:true}).click();expect(direct.length).toBe(2);
+ await page.getByRole("button",{name:"精细操作",exact:true}).click();
  await page.getByRole("button",{name:"模板库",exact:true}).click();await page.getByRole("button",{name:"使用模板",exact:true}).click();await page.getByRole("button",{name:"交给搭档适配",exact:true}).click();await expect.poll(()=>calls.some(c=>c.action==="reuse"&&c.withPrompt===true)).toBe(true);expect(direct.length).toBe(2);
 });
 
@@ -65,4 +66,22 @@ test("模板界面在亮暗主题和窄屏中使用统一卡片，表单不超�
 
 test("只读成员可以看模板和提示词，不能编辑或使用",async({page})=>{
  const {calls}=await fixture(page,"viewer");await page.goto(origin+"/library");await expect(page.getByRole("button",{name:"使用模板",exact:true})).toBeDisabled();await page.getByRole("button",{name:"查看与编辑",exact:true}).click();await expect(page.getByLabel("模板提示词")).toBeDisabled();await expect(page.getByRole("button",{name:"保存模板修改",exact:true})).toBeDisabled();expect(calls).toEqual([]);
+});
+
+test("品类经验展示已有场景、卖点和案例拆解字段",async({page})=>{
+ const common={categories:["收纳柜"],status:"ready",source:"人工确认",sellingPoints:[]};
+ await intercept(page,async path=>path==="/api/studio/library"?[
+  {...common,id:"scene",type:"scene_pattern",name:"玄关",content:{roomType:"入户",composition:"左侧留白",placement_rule:"居中靠墙"}},
+  {...common,id:"case",type:"case",name:"案例",content:{decomposition:{expression:"局部特写",needs_post:false}}},
+ ]:undefined);
+ await page.goto(origin+"/library");
+ await page.getByRole("tab",{name:"品类经验"}).click();
+ const card=page.locator(".p-pattern-card");
+ await card.getByText("查看内容").click();
+ await expect(card.locator("dl")).toContainText("左侧留白");
+ await expect(card.locator("dl")).toContainText("居中靠墙");
+ await page.getByRole("button",{name:/优秀案例 · 1/}).click();
+ await card.getByText("查看内容").click();
+ await expect(card.locator("dl")).toContainText("局部特写");
+ await expect(card.locator("dl")).toContainText("需要后期否");
 });

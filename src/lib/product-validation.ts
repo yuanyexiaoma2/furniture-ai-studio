@@ -14,6 +14,6 @@ const generationOptions = {
   resolution: z.enum(sceneResolutions, { error: "请选择 2K 或 4K 分辨率" }).default("2K"),
 };
 export const sceneSchema = z.object({ sceneIntent: text("场景意图", 8000), ...generationOptions });
-export const editSchema = z.object({ sourceJobId: text("原图任务编号", 100), sourceAssetId: text("原图编号", 100), editIntent: text("修改要求", 8000), ...generationOptions });
+export const editSchema = z.object({ requestKey:z.string().uuid("提交编号无效，请刷新重试"), sourceJobId: text("原图任务编号", 100), sourceAssetId: text("原图编号", 100), editIntent: text("修改要求", 8000), ...generationOptions });
 export const photoOrderSchema = z.object({ photoIds: z.array(z.string().min(1).max(100)).min(1).max(3).refine((ids) => new Set(ids).size === ids.length, "排序列表不能包含重复图片") });
 export type ProductFormData = z.infer<typeof productSchema>;

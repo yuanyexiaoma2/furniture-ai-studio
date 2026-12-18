@@ -1,5 +1,6 @@
 ﻿import "server-only";
 import { randomUUID } from "node:crypto";
+import {lockActiveProduct} from "./product-deletion";
 import { db } from "./db";
 import { documentType, parseDocument, MAX_DOCUMENT_BYTES } from "./document-parser";
 import { inspectPhoto, putObject, deleteObject } from "./storage";
@@ -9,6 +10,7 @@ export async function uploadProductDocuments(productId: string, userId: string, 
   if (!await db.product.findUnique({ where: { id: productId } })) throw new StudioError("商品不存在", 404);
   if (files.reduce((n, file) => n + file.size, 0) > 100 * 1024 * 1024) throw new StudioError("单次上传不能超过 100MB");
   if (!files.length || files.length > 15) throw new StudioError("每次可上传 1～15 个文件");
+  if(conversation==="direct"&&files.some(f=>documentType(f.name)!=="image"))throw new StudioError("单张素材仅支持图片");
   const results: { filename: string; id?: string; assetId?:string; error?: string }[] = [];
   for (const file of files) {
     let key: string | undefined; let documentId: string | undefined;
@@ -17,9 +19,19 @@ export async function uploadProductDocuments(productId: string, userId: string, 
       const type = documentType(file.name), bytes = Buffer.from(await file.arrayBuffer());
       const photo = type === "image" ? await inspectPhoto(bytes) : null;
       const mime = photo?.mime ?? ({ pdf: "application/pdf", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", csv: "text/csv" }[type] ?? file.type);
-      key = `products/${productId}/documents/${randomUUID()}.${file.name.split(".").pop()?.toLowerCase()}`;
+      key = `products/${productId}/${conversation==="direct"?"direct":"documents"}/${randomUUID()}.${file.name.split(".").pop()?.toLowerCase()}`;
       await putObject(key, bytes, mime);
       const storageKey = key;
+      // 单张任务只保存独立素材。明确标为产品实拍后才进入商品识别和资料指纹。
+      if (conversation === "direct" && photo) {
+        const asset = await db.$transaction(async tx=>{
+          await lockActiveProduct(tx,productId);
+          return tx.asset.create({data:{productId,createdById:userId,storageKey,type:"style_ref",width:photo.width,height:photo.height}});
+        });
+        key = undefined;
+        results.push({filename:file.name,assetId:asset.id});
+        continue;
+      }
       const document = await db.$transaction(async tx => {
         const asset = photo ? await tx.asset.create({ data: { productId, createdById: userId, storageKey, type: "style_ref", width: photo.width, height: photo.height } }) : null;
         return tx.productDocument.create({ data: { productId, createdById: userId, filename: file.name.slice(0, 200), type, mime, storageKey, assetId: asset?.id, parseStatus: photo ? "ready" : "pending", imageType: photo ? "unclassified" : null } });

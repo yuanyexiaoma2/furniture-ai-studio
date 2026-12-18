@@ -1,12 +1,12 @@
 import "server-only";
 import { db } from "@/lib/db";
-import { expireOverdueJobs } from "@/lib/generation-queue";
+import {productDeleted} from "./product-deletion";
 
 function readable(value: unknown) {
   return typeof value === "string" ? value : Array.isArray(value) ? value.join("、") : value ? JSON.stringify(value) : "";
 }
 export async function productSnapshot(id: string) {
-  await expireOverdueJobs();
+  if(await productDeleted(db,id))return null;
   const product = await db.product.findUnique({ where: { id }, include: {
     identityVersions: { orderBy: { savedAt: "desc" }, take: 1, include: { savedBy: { select: { name: true } } } },
     assets: { where: { type: "photo", deletedAt: null }, orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }], select: { id: true, width: true, height: true } },

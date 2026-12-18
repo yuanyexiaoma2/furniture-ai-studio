@@ -23,6 +23,8 @@ let completeBrowser: ((productId: string) => Promise<void>) | undefined;
 let steps: Step[] = [], calls = 0, submitted = 0, visualRevision=0, latestMaterials: Materials;
 let inspirationAssetId="", inspirationImageUrl="", libraryImageSeen=false, reviewContextSeen=false;
 let productAnalyses=0;
+const analysisImages:number[]=[],viewImages:number[]=[],planningProducts:number[]=[];
+let replayedHistory=false,selectedCount=-1;
 const singleSceneBudgets:number[]=[];
 const cabinetPlacement="柜面右端并排放一只藤篮和一个浅托盘，托盘贴近墙面。";
 const floorPlacement="窄地垫退到柜门开启范围之外，靠左侧墙脚铺放。";
@@ -80,8 +82,16 @@ const mock = createServer(async (request, response) => {
   }
   if(inputText.includes("为本次新产品制定视觉方案")){visualRevision++;structured={propPool:["模拟环境配饰1","模拟环境配饰2","模拟环境配饰3"],reason:"按本产品检索并规划的模拟视觉方案",slots:["主图","客厅场景","卧室场景","其他空间场景","卖点图","细节图","安装示意图"].map((name,i)=>({key:"mock-"+i,name,slotType:i===0?"main":i<4?"scene":i===4?"selling_point":i===5?"detail":"installation",method:i<4?"ai_scene":"manual_upload",sellingPoint:"封闭储物",scene:i===0?"纯白背景":name,props:i<4&&i>0?["模拟环境配饰"+i]:[],display:"保持完整产品真实比例",camera:"模拟取景版本"+visualRevision,light:"柔和自然光",palette:"中性环境",composition:"完整产品入画",needs_post:i>=4,postNotes:i>=4?"后期人工排版":"",evidence:["identityLock"],notes:"",combinationKey:""})).map((slot,i)=>i>=3?{...slot,directions:[{...slot,id:"a",label:"方向A",reason:"侧重真实用途"},{...slot,id:"b",label:"方向B",reason:"更突出空间比例",camera:slot.camera+"另一侧"}],selectedDirectionId:null}:slot)};}
   const last=(body.messages as {role:string;content?:{text?:string;image_url?:{url:string}}[]}[]|undefined)?.findLast(message=>message.role==="user")?.content;
+  const count=Array.isArray(last)?last.filter(p=>p.image_url).length:0;
+  if(inputText.includes("分析本产品实拍和参数"))analysisImages.push(count);
+  if(inputText.includes("仅分析家具图片可见事实"))viewImages.push(count);
+  if(inputText.includes("只调整选中图的光线")&&selectedCount===-1){
+   selectedCount=count;
+   replayedHistory=inputText.includes("不可重放的旧工具内容");
+  }
   if(inputText.includes("为本次新产品制定视觉方案")&&Array.isArray(last)){
    const payload=JSON.parse(last.find(part=>part.text)?.text??"{}") as {imageInputs?:{imageIndex:number;entryId?:string;assetId:string;role:string}[]};
+   planningProducts.push(payload.imageInputs?.filter(i=>i.role==="product").length??0);
    const source=payload.imageInputs?.find(image=>image.entryId==="mock-cross-category");
    if(source?.role==="library"&&source.assetId===inspirationAssetId&&last.filter(part=>part.image_url)[source.imageIndex-1]?.image_url?.url===inspirationImageUrl){
     libraryImageSeen=true;
@@ -149,6 +159,8 @@ try {
   await assert.rejects(executeAgentTool(session.id,"update_profile_draft",{fields:[{...aliasField,data:{...aliasField.data,sources:[{kind:"document",id:"D99999",quote:"不存在的资料"}]}}]}),/不属于本 SKU/);
   const imageRef=materialAliases.sourceReferences.find(r=>r.kind==="image")!; const visionCalls=calls;
   await assert.rejects(executeAgentTool(session.id,"view_images",{imageIds:[imageRef.alias],instruction:"核对图片",classifications:[{documentId:imageRef.id,imageType:"photo"}]}),/不能使用Asset/); assert.equal(calls,visionCalls);
+  const again=await executeAgentTool(session.id,"view_images",{imageIds:[imageRef.alias],instruction:"检查产品结构"}) as {reused:string[]};
+  assert.deepEqual(again.reused,[imageRef.id]);assert.equal(calls,visionCalls);
   await approveAgentCard(session.id,(await card("questions")).id,{answers:["参数表80cm","没有","小户型家庭"]}); await run("profile");
   const profileCard=await card("profile"), profile=(profileCard.data as unknown as {profile:ReturnType<typeof emptyProfile>}).profile; profile.driftWarnings.value += "，美工确认门缝不能加宽"; await approveAgentCard(session.id,profileCard.id,{profile}); assert.equal(await db.productIdentityVersion.count({where:{productId:product.id}}),1);
   await assert.rejects(executeAgentTool(session.id,"propose_image_pack",{reason:"校验新增图位",slots:[{id:"fabricated-new-slot",name:"新增场景",slotType:"scene",method:"ai_scene",goal:"新的空间意图",aspectRatio:"1:1",candidateCount:1,reason:"新增"}]}),/新增图位请省略id/);
@@ -241,6 +253,30 @@ try {
   console.log("通过：单场景与重写复用商品分析、限制单图预算、同名场景按新增处理、保留历史成图、商品规格变化时重算，未提交新生图。");
   state=await agentSnapshot(product.id,user.id); assert.ok(state.costs.llmUsd>0&&state.costs.imagesUsd>0); assert.equal(await db.llmCall.count({where:{productId:product.id,sessionId:null}}),0);
   console.log(`通过：上传/解析失败隔离 → 3问题与尺寸冲突 → 回答 → 修改并确认身份版本 → 7图位方案 → 首批直接提交幂等 → 4张mock生成 → 原图+3实拍调整 → 终稿 → 方案保留 → 手动图位限制 → 停止提问 → 超$1直接提交 → 额度不足不入队。mock费用 LLM $${state.costs.llmUsd.toFixed(6)}，生图 $${state.costs.imagesUsd.toFixed(6)}；未调用付费外网。`);
+  assert.ok(planningProducts.length&&planningProducts.every(count=>count===0),"策划不应重新接收产品实拍");
+  assert.ok(analysisImages.length&&analysisImages.every(count=>count===0),"档案汇总和规格文字更新无需重读已识别图片");
+  if(!process.argv.includes("--browser")){
+    const newKey="verification/"+databaseName+"/additional.png";
+    await putObject(newKey,png,"image/png");
+    const added=await db.asset.create({data:{productId:product.id,createdById:user.id,type:"photo",width:64,height:64,storageKey:newKey}});
+    const before=viewImages.length;
+    await executeAgentTool(session.id,"view_images",{imageIds:[imageRef.id,added.id],instruction:"查看商品资料"});
+    assert.deepEqual(viewImages.slice(before),[1]);
+    await executeAgentTool(session.id,"view_images",{imageIds:[added.id],instruction:"核对商品细节"});
+    assert.equal(viewImages.length,before+1);
+    await db.chatMessage.create({data:{sessionId:session.id,productId:product.id,role:"tool",content:{callId:"old",name:"view_images",result:{analysis:"不可重放的旧工具内容"}}}});
+    await proposeVisualPlan(product.id,user.id,{singleIntent:"补充场景"});
+    assert.equal(analysisImages.at(-1),0);
+    await proposeVisualPlan(product.id,user.id,{singleIntent:"重新核实商品",refreshIdentity:true});
+    assert.equal(analysisImages.at(-1),4);
+    await db.chatMessage.create({data:{sessionId:session.id,productId:product.id,role:"user",content:{text:"旧图待说明",referenceAssetIds:[added.id]}}});
+    phase("idle");
+    await runAgentTurn(product.id,user.id,"只调整选中图的光线",randomUUID(),undefined,(influenced.resultAssetIds as string[])[0]);
+    assert.equal(selectedCount,1);
+    assert.equal(replayedHistory,false);
+    assert.equal(await db.generationJob.count({where:{productId:product.id}}),oldJobCount);
+    console.log("通过：混合新旧实拍仅上传新增的 1 张，重复查看和策划不重传，主动复核传 4 张，历史工具内容未重放。");
+  }
   if(process.argv.includes("--browser")) {
     mkdirSync('.local/verification',{recursive:true});writeFileSync('.local/agent-photo.png',png);writeFileSync('.local/agent-manual.docx',docx);
     process.env.AGENT_MOCK_URL=mockUrl;process.env.AGENT_TEST_DATABASE=isolated.href;process.env.AGENT_TEST_USER=user.id;process.env.E2E_BASE_URL='http://localhost:3105';process.env.AUTH_URL='http://localhost:3105';process.env.AUTH_TRUST_HOST='true';process.env.AGENT_TEST_DIST='1';

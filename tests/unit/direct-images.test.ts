@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {directImageSchema,directReferenceSnapshot} from "../../src/lib/direct-image-rules";
 import {prepareDirectImage} from "../../src/lib/direct-image-generation";
 import {prepareEditInput} from "../../src/lib/scene-generation";
+import {requestFromGenerationInput} from "../../src/lib/generation-references";
 import {buildKieImageInput} from "../../src/lib/image-model-input";
 import {imageCandidate,kieImageModels} from "../../src/lib/image-models";
 import type {Prisma} from "../../src/generated/prisma/client";
@@ -59,6 +60,20 @@ test("纯文字成图可以继续编辑，不要求伪造产品实拍，普通�
  const tx={$executeRaw:async()=>{},product:{findUnique:async()=>({id:"p",sku:"SKU",assets:[]})},generationJob:{findUnique:async()=>source,findUniqueOrThrow:async()=>source},asset:{findUnique:async()=>asset,findUniqueOrThrow:async()=>asset,findMany:async()=>[]},productIdentityVersion:{findFirst:async()=>null}} as unknown as Prisma.TransactionClient;
  const prepared=await prepareEditInput(tx,"p","把背景换成白色","1:1","2K",{sourceJobId:"job",sourceAssetId:"result"},candidate);
  assert.equal(prepared.input.generationMode,"direct");assert.deepEqual(prepared.input.referenceAssetIds,["result"]);assert.equal(prepared.input.sourceAssetId,"result");
+ const ref={assetId:"ref",purpose:"借鉴光线",mode:"prompt_only" as const};
+ const editor={...tx,asset:{...tx.asset,findMany:async({where}:{where:{id:{in:string[]}}})=>where.id.in.map(id=>({...asset,id}))}} as unknown as Prisma.TransactionClient;
+ const edit=(mode:"prompt_only"|"image",mask:string[]=[])=>prepareEditInput(editor,"p","改为窗边光线","1:1","2K",{sourceJobId:"job",sourceAssetId:"result"},candidate,mask,[{...ref,mode}]);
+ for(const mask of [[],["mask"]]){
+   const first=await edit("prompt_only",mask);
+   assert.deepEqual(first.input.promptReferences,[ref]);
+   assert.deepEqual(requestFromGenerationInput(first.input).referenceImages.map(i=>i.id),["result",...mask]);
+   assert.deepEqual((await edit("image",mask)).input.referenceAssetIds,["result",...mask,"ref"]);
+ }
+ Object.assign(source.input,{promptReferences:[ref]});
+ const follow=await prepareEditInput(editor,"p","微调","1:1","2K",{sourceJobId:"job",sourceAssetId:"result"},candidate);
+ assert.deepEqual(follow.input.promptReferences,[ref]);
+ assert.deepEqual(follow.input.referenceAssetIds,["result"]);
+ delete (source.input as Record<string,unknown>).promptReferences;
  source.input.generationMode="planned";
  await assert.rejects(prepareEditInput(tx,"p","修改","1:1","2K",{sourceJobId:"job",sourceAssetId:"result"},candidate),/修图必须包含原始实拍/);
 });
@@ -69,4 +84,26 @@ test("模板生成结果连续修改仍按原顺序保留产品实拍和场景�
  const tx={$executeRaw:async()=>{},product:{findUnique:async()=>({id:"p",sku:"SKU",assets:[photo]})},generationJob:{findUnique:async()=>source,findUniqueOrThrow:async()=>source},asset:{findUnique:async()=>result,findUniqueOrThrow:async()=>result,findMany:async({where}:{where:{id:{in:string[]}}})=>[photo,style].filter(a=>where.id.in.includes(a.id))},productIdentityVersion:{findFirst:async()=>null}} as unknown as Prisma.TransactionClient;
  const edited=await prepareEditInput(tx,"p","调整光线","1:1","2K",{sourceJobId:"job",sourceAssetId:"result"},candidate);
  assert.deepEqual(edited.input.referenceAssetIds,["result","photo","style"]);assert.deepEqual(edited.input.referenceUsage.map(r=>r.role),["source","product","reference"]);
+});
+
+test("独立连续扩图校验上次任务类型和结果归属，保留来源与生成模式",async()=>{
+ const asset={id:"output",productId:"p",type:"generated",width:512,height:512,storageKey:"original",deletedAt:null};
+ const parent={productId:"p",status:"success",input:{generationMode:"direct",tool:"expand",identityTraits:"保持柜子结构",referenceUsage:[]},resultAssetIds:["output"]};
+ const tx={
+  $executeRaw:async()=>{},studioLibraryEntry:{findUnique:async()=>null},
+  product:{findUnique:async()=>({id:"p",sku:"SKU",assets:[]})},
+  generationJob:{findFirst:async()=>parent,findUnique:async()=>parent,findUniqueOrThrow:async()=>parent},
+  asset:{findUnique:async()=>asset,findUniqueOrThrow:async()=>asset,findMany:async({where}:{where:{id:{in:string[]}}})=>where.id.in.includes(asset.id)?[asset]:[]},
+  productIdentityVersion:{findFirst:async()=>null},
+ } as unknown as Prisma.TransactionClient;
+ const edit={tool:"expand" as const,sourceJobId:"previous",sourceAssetId:"output",expansion:{width:768,height:512,offsetX:128,offsetY:0}};
+ const prepare=()=>prepareDirectImage(tx,{...selection,productId:"p",edit},candidate,async()=>({width:512,height:512}));
+ const prepared=await prepare();
+ assert.equal(prepared.input.generationMode,"direct");
+ assert.equal((prepared.input as Record<string,unknown>).sourceJobId,"previous");
+ assert.deepEqual(prepared.input.referenceAssetIds,["output"]);
+ parent.resultAssetIds=["other"];
+ await assert.rejects(prepare,/当前商品已完成/);
+ parent.input.generationMode="pack";
+ await assert.rejects(prepare,/独立扩图/);
 });

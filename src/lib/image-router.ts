@@ -81,7 +81,7 @@ async function retryOnce(id:string,factory:(candidate:ModelCandidate)=>ImageProv
   const current=await tx.generationJob.findUniqueOrThrow({where:{id},include:{attempts:true}}),input=current.input as Record<string,unknown>;
   if(current.status!=="running")return "handled";
   const route=input.selectedCandidate?imageRouteCandidates(input.selectedCandidate as ModelCandidate):candidatesFor(current.logicalModel as LogicalModel);
-  if(input.testProvider||Number(input.autoRetryCount??0)>=1||current.attempts.some(a=>a.provider==="zenmux")||!current.attempts.some(a=>a.provider==="kie"&&a.status==="failed")||!route.some(c=>c.provider==="zenmux"&&gatewayConfigured(c.provider)))return "unavailable";
+  if(input.kieResultReady||input.testProvider||Number(input.autoRetryCount??0)>=1||current.attempts.some(a=>a.provider==="zenmux")||!current.attempts.some(a=>a.provider==="kie"&&a.status==="failed")||!route.some(c=>c.provider==="zenmux"&&gatewayConfigured(c.provider)))return "unavailable";
   // 先原子认领回退，再由统一入口认领提交；超时扫描不能再次认领旧任务。
   await tx.generationJob.update({where:{id},data:{status:"pending",deadlineAt:new Date(Date.now()+10*60_000),input:{...input,autoRetryCount:1,chargeSuccessfulAttemptOnly:true} as Prisma.InputJsonValue,externalTaskId:null,nextPollAt:null,error:"KIE失败，正在切换同款ZenMux一次"}});
   return "retry";
@@ -95,14 +95,14 @@ async function complete(jobId: string, attemptId: string, result: ImageGeneratio
       const active=await lockGenerationAttempt(tx,jobId,attemptId);
       if(!active)return false;
       await tx.generationAttempt.update({ where: { id: attemptId }, data: { status: "pending", externalTaskId: result.taskId, durationMs: duration } });
-      await tx.generationJob.update({ where: { id: jobId }, data: { externalTaskId: result.taskId, nextPollAt: new Date(Date.now() + 5000), input: { ...(active.job.input as object), ...result.requestInput, uncertainCharge: true } as Prisma.InputJsonValue } });
+      await tx.generationJob.update({ where: { id: jobId }, data: { externalTaskId: result.taskId, nextPollAt: new Date(Date.now() + 5000), input: { ...(active.job.input as object), ...result.requestInput, pollStage:null, polledAt:null, uncertainCharge: true } as Prisma.InputJsonValue } });
       return true;
     });
   }
   const active=await db.$transaction(async tx=>{
     const current=await lockGenerationAttempt(tx,jobId,attemptId);
     if(!current)return null;
-    await tx.generationJob.update({where:{id:jobId},data:{input:{...(current.job.input as object),uncertainCharge:true}}});
+    await tx.generationJob.update({where:{id:jobId},data:{input:{...(current.job.input as object),uncertainCharge:true,...(current.job.provider==="kie"?{kieResultReady:true}:{})}}});
     return current;
   });
   if(!active)return false;
@@ -119,26 +119,43 @@ export async function pollGatewayJob(id: string, factory = imageProvider) {
   if (!attempt) return;
   if (!candidate) { await failGatewayJob(id, new Error("任务使用的模型配置已移除"),attempt.id); return; }
   let result: ImageGeneration;
-  try { result = await factory(candidate).poll!(job.externalTaskId); }
+  let generated = (job.input as Record<string,unknown>).kieResultReady === true;
+  try {
+    result = await factory(candidate).poll!(job.externalTaskId, async () => {
+      if (generated) return;
+      generated = true;
+      await db.$transaction(async tx => {
+        const active = await lockGenerationAttempt(tx,id,attempt.id);
+        if (!active) throw new Error("已切换任务，停止下载旧结果");
+        await tx.generationJob.update({where:{id},data:{input:{...(active.job.input as object),kieResultReady:true}}});
+      });
+    });
+  }
   catch (error) {
+    if (generated || error instanceof ImageResultTransferFailure) {
+      await scheduleRetry(id,attempt.id,"KIE 已生成，正在重试原结果下载或转存，不会重新生图",true);
+      return;
+    }
     if(error instanceof ReferenceImageFailure){if(!await finishFailedAttempt(attempt.id,error))return;if(!await retryOnce(id,factory,attempt.id))await failGatewayJob(id,error,attempt.id);return;}
     const failure = gatewayException(candidate.provider, error);
     // 已成功图片的下载/转存只重试原结果，不能再生成；网关查询故障按要求切同款一次。
-    if (error instanceof ImageResultTransferFailure) { await scheduleRetry(id, attempt.id, "查询或下载暂时失败，正在重试原任务；10 分钟后停止等待"); return; }
     if(!await finishFailedAttempt(attempt.id, error))return;
-    await databaseCircuit.failure(candidate.provider);
-    if (switchableGatewayFailure(failure)) {if(!await retryOnce(id,factory,attempt.id))await failGatewayJob(id,failure,attempt.id);}
+    if (switchableGatewayFailure(failure)) {
+      await databaseCircuit.failure(candidate.provider);
+      if(!await retryOnce(id,factory,attempt.id))await failGatewayJob(id,failure,attempt.id);
+    }
     else await failGatewayJob(id, new GatewayError(candidate.provider, `${failure.message}；未自动切换`, failure.status, false),attempt.id);
     return;
   }
-  if (result.kind === "pending") { await scheduleRetry(id,attempt.id); return; }
+  if (result.kind === "pending") { await scheduleRetry(id,attempt.id,null,generated,result.stage); return; }
   try { if(await complete(id, attempt.id, result, Date.now() - attempt.createdAt.getTime()))await databaseCircuit.success(candidate.provider); }
-  catch { await scheduleRetry(id, attempt.id, "结果转存暂时失败，正在重试原任务；不会再次提交付费生成"); }
+  catch { await scheduleRetry(id, attempt.id, "结果转存暂时失败，正在重试原任务；不会再次提交付费生成",true); }
 }
-async function scheduleRetry(id: string, attemptId: string, error: string | null = null) {
+async function scheduleRetry(id: string, attemptId: string, error: string | null = null, generated = false, stage?:string) {
   await db.$transaction(async tx=>{
-    if(!await lockGenerationAttempt(tx,id,attemptId))return;
-    await tx.generationJob.update({where:{id},data:{nextPollAt:new Date(Date.now()+5000),error}});
+    const active=await lockGenerationAttempt(tx,id,attemptId);
+    if(!active)return;
+    await tx.generationJob.update({where:{id},data:{nextPollAt:new Date(Date.now()+5000),error,...(generated||stage?{input:{...(active.job.input as object),...(generated?{kieResultReady:true}:{}),pollStage:stage??null,polledAt:new Date().toISOString()}}:{})}});
   });
 }
 async function finishFailedAttempt(id: string, error: unknown) {
